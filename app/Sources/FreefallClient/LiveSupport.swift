@@ -35,9 +35,40 @@ public enum AXSearch {
         role == "AXSecureTextField" || subrole == "AXSecureTextField"
     }
 
-    public static func elements(of a: NSRunningApplication?, mapping: Mapping?, limit: Int = 300, maxNodes: Int = 4000) -> (String?, [AXElementInfo]) {
-        let (name, found) = collect(of: a, mapping: mapping, limit: limit, maxNodes: maxNodes)
+    public static func elements(of a: NSRunningApplication?, mapping: Mapping?, limit: Int = maxElements, maxNodes: Int = maxNodes,
+                                visible: ((Double, Double) -> Bool)? = nil, budget: Double = 1.5) -> (String?, [AXElementInfo]) {
+        let (name, found) = collect(of: a, mapping: mapping, limit: limit, maxNodes: maxNodes, visible: visible,
+                                    deadline: Date().addingTimeInterval(budget))
         return (name, found.map(\.1))
+    }
+
+    /// A Gmail inbox has about 5,500 nodes, so the old cap of 4,000 ended inside
+    /// the page. These only stop a runaway tree; time is what limits a walk.
+    public static let maxNodes = 30_000
+    public static let maxElements = 3_000
+
+    /// Roles that often have no name of their own in web pages: a mail row or a
+    /// result is named by the text inside it.
+    static let namedByContent: Set<String> = ["AXRow", "AXLink", "AXButton", "AXMenuItem"]
+
+    /// The visible text under `n`, bounded; never from a password field.
+    static func textInside(_ n: AXNode, maxChars: Int = 160, maxNodes: Int = 60) -> String {
+        var parts: [String] = []
+        var chars = 0, seen = 0
+        var stack = Array(n.children.reversed())
+        while let c = stack.popLast(), seen < maxNodes, chars < maxChars {
+            seen += 1
+            let role = c.role
+            if AXNode.textRoles.contains(role) { continue }
+            let t = role == "AXStaticText" ? (c.value ?? c.title) : ""
+            let clean = t.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !clean.isEmpty, parts.last != clean {
+                parts.append(clean)
+                chars += clean.count + 1
+            }
+            if role != "AXStaticText" { stack.append(contentsOf: c.children.reversed()) }
+        }
+        return String(parts.joined(separator: " ").prefix(maxChars))
     }
 
     /// The walk behind `elements` and the element table (`ElementReader`):
@@ -61,7 +92,9 @@ public enum AXSearch {
                let p0 = m.toShot(f.minX, f.minY), let p1 = m.toShot(min(f.maxX, m.display.x + m.display.widthPt - 0.5),
                                                                      min(f.maxY, m.display.y + m.display.heightPt - 0.5))
             {
-                let title = n.title, label = n.label, id = n.identifier
+                var title = n.title
+                let label = n.label, id = n.identifier
+                if title.isEmpty, label.isEmpty, namedByContent.contains(role) { title = textInside(n) }
                 let placeholder = n.string("AXPlaceholderValue") ?? ""
                 let value = String((n.value ?? "").prefix(120))
                 if !(title.isEmpty && label.isEmpty && id.isEmpty && placeholder.isEmpty && value.isEmpty) {

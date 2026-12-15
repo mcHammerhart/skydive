@@ -117,8 +117,8 @@ def test_table_privacy_and_validation():
     ]:
         with pytest.raises(ValueError):
             parse_table(bad)
-    many = parse_table(dict(payload(), elements=[dict(FIELD, n=i) for i in range(1, 200)]))
-    assert len(many) == 150 and many.truncated
+    many = parse_table(dict(payload(), elements=[dict(FIELD, n=i) for i in range(1, 300)]))
+    assert len(many) == 250 and many.truncated
 
 
 def test_prompt_lists_elements_in_the_models_space():

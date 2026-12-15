@@ -22,7 +22,7 @@ from typing import Any
 
 from .commands import element_name, element_role, quote
 
-MAX_ELEMENTS = 150  # what the prompt may carry; the client sends at most this many
+MAX_ELEMENTS = 250  # what the prompt may carry; the client sends at most this many
 MAX_WIRE_ELEMENTS = 300  # a table longer than this is refused outright
 MAX_TEXT = 200
 PROMPT_VALUE_CHARS = 60

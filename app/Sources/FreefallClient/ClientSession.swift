@@ -203,6 +203,7 @@ public final class ClientSession {
         capturer?.stop()
         tap?.stop()
         stateTimer?.invalidate()
+        axWork.async { PageAccess.shared.release() }
         connection.close()
     }
 
@@ -333,7 +334,11 @@ public final class ClientSession {
         let t0 = Date()
         axWork.async { [weak self] in
             let app = AXSearch.app(target: target, bound: bound)
-            let (name, els) = AXSearch.elements(of: app, mapping: mapping)
+            PageAccess.shared.ensure(app)
+            // Without a target app, only what the user can see of the app in front.
+            let stack = target == nil ? app.map { Executor.liveStack(target: $0.processIdentifier) } : nil
+            let visible = stack.map { s in { (x: Double, y: Double) in CaptureSource.showsTarget(x, y, stack: s) } }
+            let (name, els) = AXSearch.elements(of: app, mapping: mapping, visible: visible)
             let wins = AXSearch.windowRects(of: app, mapping: mapping)
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -370,11 +375,16 @@ public final class ClientSession {
     /// the brain is idle the next one waits `frontReadRest` times as long as
     /// the last one took.
     static let frontReadBudget = 0.4
+    /// While the brain works a whole web page may be read.
+    static let frontReadBudgetWorking = 1.2
     static let frontReadRest = 3.0
     var frontRead: (pid: pid_t?, next: Date) = (nil, .distantPast)
     /// The brain is planning or acting (its label): every frame then gets a fresh table.
     var brainWorking = false {
-        didSet { if brainWorking, !oldValue { readPendingElements() } }
+        didSet {
+            if brainWorking, !oldValue { readPendingElements() }
+            if oldValue, !brainWorking { releasePagesWhenIdle() }
+        }
     }
 
     /// Seconds to wait before reading the app in front again: none while the
@@ -422,13 +432,15 @@ public final class ClientSession {
             }
             pendingElements = nil  // this frame is newer than any waiting one
         }
+        let working = brainWorking || live != nil
         axWork.async { [weak self] in
             let t0 = Date()
             let app = AXSearch.app(target: target, bound: bound)
+            if working { PageAccess.shared.ensure(app) }
             let (entries, truncated) = target != nil
                 ? ElementReader.table(of: app, mapping: mapping)
                 : ElementReader.table(of: app, mapping: mapping, stack: app.map { Executor.liveStack(target: $0.processIdentifier) },
-                                      budget: Self.frontReadBudget, dock: DockBar.entries(mapping: mapping))
+                                      budget: working ? Self.frontReadBudgetWorking : Self.frontReadBudget, dock: DockBar.entries(mapping: mapping))
             let ms = Date().timeIntervalSince(t0) * 1000
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -441,6 +453,15 @@ public final class ClientSession {
                 self.publishTable(seq: seq, mapping: mapping, entries: entries, truncated: truncated)
                 self.readPendingElements()
             }
+        }
+    }
+
+    /// Pages stay readable for a minute after the last task, so a follow-up
+    /// does not wait for the browser again.
+    func releasePagesWhenIdle() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in
+            guard let self, !self.brainWorking, self.live == nil else { return }
+            self.axWork.async { PageAccess.shared.release() }
         }
     }
 
@@ -535,7 +556,10 @@ public final class ClientSession {
         case EventType.liveState:
             if let l = try? env.payload(LiveState.self) {
                 live = l.on ? l : nil
-                if !l.on { voice.flush() }
+                if !l.on {
+                    voice.flush()
+                    releasePagesWhenIdle()
+                }
                 overlay?.model.set(state: l.on ? .listening : .idle)
                 if let e = l.error { overlay?.model.showError(e) }
                 events.liveState(l)

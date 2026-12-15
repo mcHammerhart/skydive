@@ -35,13 +35,13 @@ public enum ElementReader {
     {
         let deadline = budget.map { Date().addingTimeInterval($0) }
         let visible = stack.map { s in { (x: Double, y: Double) in CaptureSource.showsTarget(x, y, stack: s) } }
-        let (_, found) = AXSearch.collect(of: app, mapping: mapping, limit: limit * 3, maxNodes: 4000, visible: visible, deadline: deadline)
+        let (_, found) = AXSearch.collect(of: app, mapping: mapping, limit: AXSearch.maxElements, maxNodes: AXSearch.maxNodes, visible: visible, deadline: deadline)
         let late = deadline.map { Date() >= $0 } ?? false
         let entries: [ElementEntry<AXNode>] = found.compactMap { node, info in
             guard let snap = snapshot(node) else { return nil }
             return ElementEntry(info: info, actionable: actionable.contains(info.role), snapshot: snap, ref: node)
         }
         let (numbered, cut) = ElementOrdering.numbered(entries, limit: limit, last: dock)
-        return (numbered, cut || late || found.count >= limit * 3)
+        return (numbered, cut || late || found.count >= AXSearch.maxElements)
     }
 }

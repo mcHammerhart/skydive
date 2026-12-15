@@ -62,7 +62,7 @@ public struct ElementEntry<Ref> {
 }
 
 public enum ElementOrdering {
-    public static let defaultLimit = 150
+    public static let defaultLimit = 250
 
     /// Visible and actionable first (enabled controls, then disabled ones,
     /// then text and images), each group in reading order; capped at `limit`
