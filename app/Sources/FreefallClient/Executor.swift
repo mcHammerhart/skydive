@@ -455,7 +455,8 @@ public final class Executor {
     // MARK: - open "name"
 
     /// Name -> app or folder on this Mac (OpenTarget), else a running app by
-    /// name or bundle id. Replaceable in tests.
+    /// name or bundle id, else (a guess, so last) an app whose name ends with
+    /// the words. Replaceable in tests.
     public var resolveOpen: (String) -> OpenTarget? = { name in
         let fm = FileManager.default
         let isFolder: (String) -> Bool = { p in
@@ -467,7 +468,8 @@ public final class Executor {
             return t
         }
         if !name.hasPrefix("/"), !name.hasPrefix("~"), let url = Apps.find(name)?.bundleURL { return .app(path: url.path) }
-        return nil
+        return OpenTarget.resolveByLastWords(name, home: fm.homeDirectoryForCurrentUser.path,
+                                             list: { (try? fm.contentsOfDirectory(atPath: $0)) ?? [] })
     }
 
     /// Opens the app (NSWorkspace) or the folder (in Finder). `activate`:
@@ -482,6 +484,14 @@ public final class Executor {
         switch target {
         case .app(let path):
             ws.openApplication(at: URL(fileURLWithPath: path), configuration: cfg) { _, e in
+                failed = e != nil
+                done.signal()
+            }
+        case .url(let link, let browser):
+            guard let url = URL(string: link), ["https", "http"].contains(url.scheme?.lowercased() ?? "") else { return "open_failed" }
+            let app = browser.map { URL(fileURLWithPath: $0) } ?? ws.urlForApplication(toOpen: url)
+            guard let app else { return "open_failed" }
+            ws.open([url], withApplicationAt: app, configuration: cfg) { _, e in
                 failed = e != nil
                 done.signal()
             }
@@ -506,7 +516,21 @@ public final class Executor {
         case .app(let path):
             let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
             return NSWorkspace.shared.runningApplications.first { $0.bundleURL?.resolvingSymlinksInPath() == url }?.processIdentifier
+        case .url(let link, let browser):
+            let app = browser.map { URL(fileURLWithPath: $0) } ?? URL(string: link).flatMap { NSWorkspace.shared.urlForApplication(toOpen: $0) }
+            guard let url = app?.resolvingSymlinksInPath() else { return nil }
+            return NSWorkspace.shared.runningApplications.first { $0.bundleURL?.resolvingSymlinksInPath() == url }?.processIdentifier
         }
+    }
+
+    /// The app the last successful `open` launched or brought forward.
+    var lastOpenedApp: String?
+
+    /// Can this app open web pages (Chrome, Safari, Firefox, ...)?
+    static func isBrowser(_ path: String) -> Bool {
+        guard let probe = URL(string: "https://example.com") else { return false }
+        let app = URL(fileURLWithPath: path).standardizedFileURL
+        return NSWorkspace.shared.urlsForApplications(toOpen: probe).contains { $0.standardizedFileURL == app }
     }
 
     /// With a target app, `open` may only bring that app forward.
@@ -527,7 +551,7 @@ public final class Executor {
         func fail(_ why: String) -> ExecOutcome { ExecOutcome(ok: false, error: why, via: "none") }
         // execute() refuses this first in Guide; kept here too so no path opens an app.
         if mode == .guide { return fail(Self.guideRefusal) }
-        guard let target = resolveOpen(name) else { return fail("open_not_found") }
+        guard var target = resolveOpen(name) else { return fail("open_not_found") }
         let kind: String
         switch target {
         case .app(let path):
@@ -536,6 +560,12 @@ public final class Executor {
         case .folder:
             kind = "folder"
             if targetApp != nil { return fail("off_target_app") }
+        case .url(let url, _):
+            kind = "url"
+            if targetApp != nil { return fail("off_target_app") }
+            // "open Chrome, then open gmail.com": the page goes to the browser
+            // just opened, else to the default browser.
+            if let b = lastOpenedApp, Self.isBrowser(b) { target = .url(url, browser: b) }
         }
         if mode == .dryRun {
             return ExecOutcome(ok: true, via: "dry-run", postedAt: clock.now(), observed: ["open": kind])
@@ -546,6 +576,7 @@ public final class Executor {
         // Keys and text that follow belong to what was just opened, not to the
         // app used before.
         if targetApp == nil { lastPID = openedPID(target) }
+        if case .app(let path) = target { lastOpenedApp = path }
         return ExecOutcome(ok: true, via: "workspace", postedAt: t, observed: ["open": kind])
     }
 
