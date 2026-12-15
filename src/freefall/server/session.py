@@ -603,7 +603,7 @@ class Session:
                 grounder = None
         ax = self.ax_query if "ax.query" in self.capabilities else None
         decider = get_decider(cfg.decider, cfg)
-        resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=self.element_store)
+        resolver = Resolver(ax, grounder, self.ring.newest, chooser=None if decider.name == "local" else decider, elements=self.element_store)
         agent = LiveAgent(self, backend, resolver, decider)
         try:
             await agent.start()
@@ -634,7 +634,7 @@ class Session:
         """Actionable elements of the session's target app (only that app when
         one is set; the frontmost app only without a target), in frame px."""
         key = "ax_" + uuid.uuid4().hex
-        reply = await self.request(key, "ax.query", 2.0, query_id=key)
+        reply = await self.request(key, "ax.query", 4.0, query_id=key)
         if not reply:
             return None
         wins = reply.get("windows")

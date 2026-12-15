@@ -24,10 +24,12 @@ from typing import Any
 
 from PIL import Image, ImageChops
 
+from ..config import Config
 from ..commands import POINTER, Command, Rejected, parse_line
 from ..decide.base import Question
 from ..types import Frame, ToolSpec
 from .base import LiveBackend, LiveEvent, Usage
+from .log import open_log
 from .resolve import Found, Resolver
 
 LIVE_PROMPT = f"""You are Freefall, a voice and screen assistant on the user's {"Windows PC" if sys.platform == "win32" else "Mac"}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
@@ -38,9 +40,11 @@ Tools:
 - act(lines): run Freefall command lines in order, one per item:
     click @"target"    double @"target"    move @"target"    scroll @"target" 0 5
     type "text"        press enter         press {"ctrl" if sys.platform == "win32" else "cmd"}+a       wait 300
-    open "Google Chrome"   open "Downloads"
+    open "Google Chrome"   open "Downloads"   open "gmail.com"
   open starts an app or folder by its name in Applications, or brings it forward when it runs. Apple's own apps go by their English names, whatever language the user speaks ("Rechner" is "Calculator", "Systemeinstellungen" is "System Settings"). If it is not found, try the full name ("Microsoft Word", not "Word"). It also works when you cannot see the screen. It is the only way to open or switch apps: cmd+space (Spotlight) and cmd+tab do not work here.
+  To show a web page, open its address: open "gmail.com" or open "https://example.org/path". It opens in the browser you opened last (open "Google Chrome" first to pick Chrome), else in the default browser. Do not click browser tabs or type into the address bar for that.
   @"target" is a short description of a visible element ("search field", "Search button", "second result"); Freefall locates it. A ref from find (@t1) also works. Never write pixel coordinates.
+  Name the element itself, not where it is: "first email", "email from Anna", "search field", "Gmail tab". Say "tab" only for a browser tab. To open one email or list entry, click its row by sender or subject; search first only when it is not on screen.
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
 - find(target): check whether an element exists and where; returns a ref like t1.
 - check(question): yes/no question about the current screen, answered by a fast verifier. Use it to confirm an outcome instead of guessing.
@@ -165,6 +169,7 @@ class LiveAgent:
         self.last_tool_t = -1e9
         self.trace: list[dict[str, Any]] = []
         self.metrics = LiveMetrics()
+        self.log = open_log(session.cfg) if isinstance(getattr(session, "cfg", None), Config) else None
         self.refs: dict[str, Found] = {}
         self.tasks: set[asyncio.Task] = set()
         self.loops: list[asyncio.Task] = []
@@ -174,6 +179,11 @@ class LiveAgent:
         self.agent_text = ""
         self.user_text = ""
         self.closed = False
+
+    def _note(self, rec: dict[str, Any]) -> None:
+        self.trace.append(rec)
+        if self.log is not None and "vad" not in rec:
+            self.log.write(rec)
 
     # ---------------------------------------------------------------- lifecycle
     async def start(self) -> None:
@@ -193,6 +203,9 @@ class LiveAgent:
         for t in others:
             t.cancel()
         await asyncio.gather(*others, return_exceptions=True)
+        if self.log is not None:
+            self.log.write({"session": "ended", "summary": self.summary()})
+            self.log.close()
         await self.backend.close()
 
     def cancel_tools(self) -> None:
@@ -291,7 +304,7 @@ class LiveAgent:
             t.add_done_callback(self.tasks.discard)
         elif ev.kind == "transcript_in":
             self.user_text = (self.user_text + ev.text) if not ev.final else ev.text
-            self.trace.append({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
+            self._note({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
             await s.emit("live.transcript", role="user", text=self.user_text[-400:], final=ev.final)
         elif ev.kind == "transcript_out":
             self.agent_text += ev.text
@@ -300,7 +313,7 @@ class LiveAgent:
             await s.emit_media(3, ev.audio)
         elif ev.kind == "activity":
             self.metrics.speech_events.append((s.clock.now(), ev.active))
-            self.trace.append({"t": round(s.clock.now(), 3), "vad": "start" if ev.active else "end"})
+            self._note({"t": round(s.clock.now(), 3), "vad": "start" if ev.active else "end"})
             if ev.active:
                 self.user_text = ""
             await s.emit("live.activity", who="user", active=ev.active)
@@ -309,7 +322,7 @@ class LiveAgent:
             await s.emit("live.activity", who="agent", active=False, interrupted=True)
         elif ev.kind == "turn_complete":
             if self.agent_text.strip():
-                self.trace.append({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
+                self._note({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
                 await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=True)
             self.agent_text = ""
         elif ev.kind == "usage" and ev.usage:
@@ -335,7 +348,7 @@ class LiveAgent:
         done = self.s.clock.now()
         self.last_tool_t = done
         self.metrics.tool_calls.append({"t": t0, "done_t": done, "name": ev.name, "args": ev.args, "ok": bool(result.get("ok", True))})
-        self.trace.append({"t": round(t0, 3), "ms": round((done - t0) * 1000), "tool": ev.name, "args": ev.args, "result": result})
+        self._note({"t": round(t0, 3), "ms": round((done - t0) * 1000), "tool": ev.name, "args": ev.args, "result": result})
         await self._reply(ev, result)
 
     async def _reply(self, ev: LiveEvent, result: dict) -> None:
@@ -344,6 +357,11 @@ class LiveAgent:
         except Exception as exc:
             self.metrics.errors.append(f"tool reply: {exc}"[:200])
 
+    def _note_lookup(self) -> None:
+        last = getattr(self.resolver, "last", None)
+        if isinstance(last, dict) and last:
+            self._note({"t": round(self.s.clock.now(), 3), "lookup": dict(last)})
+
     def _ref(self, found: Found) -> str:
         key = f"t{len(self.refs) + 1}"
         self.refs[key] = found
@@ -351,6 +369,7 @@ class LiveAgent:
 
     async def tool_find(self, target: str = "") -> dict:
         f = await self.resolver.find(target, wait_s=0.6)
+        self._note_lookup()
         if f is None:
             return {"ok": True, "found": False, "target": target}
         await self.s.emit("ink.draw", shape="circle", params={"x": f.x - 14, "y": f.y - 14, "w": 28, "h": 28}, color="#4285ff", ttl_ms=900)
@@ -363,6 +382,7 @@ class LiveAgent:
             desc = m.group(1) or m.group(2)
             if desc:
                 f = await self.resolver.find(desc)
+                self._note_lookup()
                 if f is None:
                     return None, f"could not find {desc!r} on screen"
                 self._ref(f)
