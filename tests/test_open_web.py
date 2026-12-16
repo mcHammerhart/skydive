@@ -1,4 +1,5 @@
 """`open "gmail.com"`: a web page, not an app (OpenTarget.webURL on the client)."""
+
 from freefall import instant
 from freefall.brain.loop import looks_like_web
 

@@ -1360,6 +1360,7 @@ def test_live_agent_cancels_inflight_tool_on_tool_cancel():
 
 def test_open_reaches_the_app_without_a_screen_image():
     """Screen Recording denied: no frame ever arrives, `open` must still work."""
+
     async def run():
         s, _ = local_session()
         s.local, s.mode, s.modes, s.ring = False, "background", ["background"], FrameRing()

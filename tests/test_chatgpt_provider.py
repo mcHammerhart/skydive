@@ -28,6 +28,7 @@ from freefall.server import Hub
 from freefall.server.session import HEADER
 from freefall.types import Frame
 
+
 @pytest.fixture(autouse=True)
 def no_chatgpt_app(monkeypatch, tmp_path):
     """The tests must not find the Codex CLI of a ChatGPT app on this Mac."""

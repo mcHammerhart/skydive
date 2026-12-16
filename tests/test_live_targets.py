@@ -1,4 +1,5 @@
 """Target matching on a mail page: English and German, tabs, rows, the live log."""
+
 import asyncio
 import json
 import stat
@@ -54,17 +55,36 @@ def test_a_tab_is_not_half_matched():
 
 
 def test_mail_page_in_english():
-    want = {"first email": "row-1", "second email in Gmail": "row-2", "last email": "row-3", "email from Ben Sample": "row-2",
-            "the email about booking": "row-3", "search field": "mail-search", "Gmail search bar": "mail-search",
-            "address bar": "address", "compose button": "compose"}
+    want = {
+        "first email": "row-1",
+        "second email in Gmail": "row-2",
+        "last email": "row-3",
+        "email from Ben Sample": "row-2",
+        "the email about booking": "row-3",
+        "search field": "mail-search",
+        "Gmail search bar": "mail-search",
+        "address bar": "address",
+        "compose button": "compose",
+    }
     assert {t: hit(t, MAIL) for t in want} == want
 
 
 def test_mail_page_in_german_and_across_languages():
-    want = {"Suchfeld": "mail-search", "Gmail Suchfeld": "mail-search", "search field": "mail-search", "Adressleiste": "address",
-            "erste E-Mail": "row-1", "die zweite E-Mail im Posteingang": "row-2", "letzte Nachricht": "row-2",
-            "E-Mail von Anna Beispiel": "row-1", "Rechnung März": "row-1", "compose button": "compose",
-            "Einstellungen": "settings", "settings button": "settings", "Schaltfläche Schreiben": "compose"}
+    want = {
+        "Suchfeld": "mail-search",
+        "Gmail Suchfeld": "mail-search",
+        "search field": "mail-search",
+        "Adressleiste": "address",
+        "erste E-Mail": "row-1",
+        "die zweite E-Mail im Posteingang": "row-2",
+        "letzte Nachricht": "row-2",
+        "E-Mail von Anna Beispiel": "row-1",
+        "Rechnung März": "row-1",
+        "compose button": "compose",
+        "Einstellungen": "settings",
+        "settings button": "settings",
+        "Schaltfläche Schreiben": "compose",
+    }
     assert {t: hit(t, GERMAN) for t in want} == want
     assert hit("Suchfeld", MAIL) == "mail-search" and hit("Schreiben Knopf", MAIL) == "compose"
 
@@ -73,11 +93,13 @@ def test_resolver_says_how_it_looked():
     async def run():
         async def query():
             return MAIL
+
         r = Resolver(query, None, lambda: None)
         assert "Anna Example" in (await r.find("first email")).label
         assert r.last["via"] == "ax" and r.last["elements"] == len(MAIL) and r.last["in_lists"] == 3
         assert await r.find("purple elephant") is None
         assert r.last["via"] == "not found"
+
     asyncio.run(run())
 
 

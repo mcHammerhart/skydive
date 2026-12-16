@@ -34,14 +34,18 @@ def target(cmd, frame):
     )
 
 
-NO_SCREEN = ("Freefall cannot see the screen. Ask the user to allow Freefall under System Settings > "
-             "Privacy & Security > Screen Recording and restart it. open \"App name\" works without it.")
+NO_SCREEN = (
+    "Freefall cannot see the screen. Ask the user to allow Freefall under System Settings > "
+    'Privacy & Security > Screen Recording and restart it. open "App name" works without it.'
+)
 
 
 def blind(lines):
     """True when every line works without a screen image (only `open "..."`)."""
     cmds = [parse_line(line) for line in lines]
     return bool(cmds) and all(isinstance(c, Command) and c.verb == "open" for c in cmds)
+
+
 CLIPBOARD_NOTICE = "I copied a picture to your clipboard. It replaced what you had copied before."
 
 # Windows Drive types one character per SendInput call with a 15 ms pause

@@ -39,7 +39,10 @@ ROW_ROLES = {"AXRow", "AXCell"}
 TAB_ROLES = {"AXTab", "AXRadioButton"}
 # Keys are normalized like `words` does: lower case, no accents, no plural s.
 ROLE_WORDS: dict[str, set[str]] = {
-    **dict.fromkeys(("field", "box", "input", "textbox", "searchbox", "bar", "feld", "textfeld", "eingabefeld", "leiste"), TEXT_ROLES),
+    **dict.fromkeys(
+        ("field", "box", "input", "textbox", "searchbox", "bar", "feld", "textfeld", "eingabefeld", "leiste"),
+        TEXT_ROLES,
+    ),
     **dict.fromkeys(("button", "knopf", "schaltflache", "taste"), BUTTON_ROLES),
     **dict.fromkeys(("link", "verknupfung"), {"AXLink"}),
     **dict.fromkeys(("checkbox", "kastchen", "kontrollkastchen"), {"AXCheckBox"}),
@@ -51,22 +54,122 @@ ROLE_WORDS: dict[str, set[str]] = {
 # another kind of element ("email field").
 ROW_WORDS = {"email", "mail", "message", "nachricht"}
 # German compounds -> what they say separately.
-COMPOUNDS = {"suchfeld": ["suche", "feld"], "suchleiste": ["suche", "leiste"], "adressleiste": ["adresse", "leiste"],
-             "adresszeile": ["adresse", "feld"]}
-ORDINALS = {
-    "first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4,
-    "fifth": 5, "5th": 5, "sixth": 6, "6th": 6, "seventh": 7, "eighth": 8, "ninth": 9, "tenth": 10,
-    "last": -1, "newest": 1, "latest": 1,
-    **{stem + end: n for stem, n in (("erste", 1), ("oberste", 1), ("neueste", 1), ("neuste", 1), ("zweite", 2), ("dritte", 3),
-                                     ("vierte", 4), ("funfte", 5), ("letzte", -1)) for end in ("", "n", "r")},
+COMPOUNDS = {
+    "suchfeld": ["suche", "feld"],
+    "suchleiste": ["suche", "leiste"],
+    "adressleiste": ["adresse", "leiste"],
+    "adresszeile": ["adresse", "feld"],
 }
-STOP = {"the", "a", "an", "on", "in", "of", "to", "at", "for", "please", "that", "this", "it", "one", "item", "element", "named", "called", "labeled", "with", "list", "page", "screen", "window", "click", "open", "press", "tap",
-        "from", "by", "about", "titled", "subject", "sender",
-        "der", "die", "das", "den", "dem", "des", "ein", "eine", "einen", "einer", "im", "auf", "am", "von", "vom", "mit", "zu", "zum", "zur",
-        "fur", "und", "bitte", "offne", "offnen", "klick", "klicke", "liste", "seite", "fenster", "bildschirm", "betreff", "absender", "namen"}
+ORDINALS = {
+    "first": 1,
+    "1st": 1,
+    "second": 2,
+    "2nd": 2,
+    "third": 3,
+    "3rd": 3,
+    "fourth": 4,
+    "4th": 4,
+    "fifth": 5,
+    "5th": 5,
+    "sixth": 6,
+    "6th": 6,
+    "seventh": 7,
+    "eighth": 8,
+    "ninth": 9,
+    "tenth": 10,
+    "last": -1,
+    "newest": 1,
+    "latest": 1,
+    **{
+        stem + end: n
+        for stem, n in (
+            ("erste", 1),
+            ("oberste", 1),
+            ("neueste", 1),
+            ("neuste", 1),
+            ("zweite", 2),
+            ("dritte", 3),
+            ("vierte", 4),
+            ("funfte", 5),
+            ("letzte", -1),
+        )
+        for end in ("", "n", "r")
+    },
+}
+STOP = {
+    "the",
+    "a",
+    "an",
+    "on",
+    "in",
+    "of",
+    "to",
+    "at",
+    "for",
+    "please",
+    "that",
+    "this",
+    "it",
+    "one",
+    "item",
+    "element",
+    "named",
+    "called",
+    "labeled",
+    "with",
+    "list",
+    "page",
+    "screen",
+    "window",
+    "click",
+    "open",
+    "press",
+    "tap",
+    "from",
+    "by",
+    "about",
+    "titled",
+    "subject",
+    "sender",
+    "der",
+    "die",
+    "das",
+    "den",
+    "dem",
+    "des",
+    "ein",
+    "eine",
+    "einen",
+    "einer",
+    "im",
+    "auf",
+    "am",
+    "von",
+    "vom",
+    "mit",
+    "zu",
+    "zum",
+    "zur",
+    "fur",
+    "und",
+    "bitte",
+    "offne",
+    "offnen",
+    "klick",
+    "klicke",
+    "liste",
+    "seite",
+    "fenster",
+    "bildschirm",
+    "betreff",
+    "absender",
+    "namen",
+}
 # Where a row is, not what it says: "the first email in Gmail".
 PLACES = {"gmail", "outlook", "chrome", "browser", "safari", "inbox", "posteingang"}
-INTERACTIVE = TEXT_ROLES | BUTTON_ROLES | {"AXCell", "AXRow", "AXMenuBarItem", "AXDisclosureTriangle", "AXImage", "AXStaticText"}
+INTERACTIVE = (
+    TEXT_ROLES | BUTTON_ROLES | {"AXCell", "AXRow", "AXMenuBarItem", "AXDisclosureTriangle", "AXImage", "AXStaticText"}
+)
 
 
 def words(text: str) -> list[str]:
@@ -82,11 +185,28 @@ def words(text: str) -> list[str]:
 # The user, the model and the app may each use English or German.
 _SAME: dict[str, frozenset[str]] = {}
 for _group in (
-    "search suche suchen durchsuchen", "inbox posteingang", "compose schreiben verfassen", "send senden absenden",
-    "sent gesendet", "draft entwurf entwurfe", "settings einstellung einstellungen", "close schliessen", "back zuruck",
-    "save speichern", "delete loschen", "reply antworten", "new neu neue neuer neues", "next weiter nachste", "cancel abbrechen",
-    "login anmelden", "download herunterladen", "email mail message nachricht nachrichten", "file datei dateien",
-    "address adresse", "share teilen freigeben", "attachment anhang anhange",
+    "search suche suchen durchsuchen",
+    "inbox posteingang",
+    "compose schreiben verfassen",
+    "send senden absenden",
+    "sent gesendet",
+    "draft entwurf entwurfe",
+    "settings einstellung einstellungen",
+    "close schliessen",
+    "back zuruck",
+    "save speichern",
+    "delete loschen",
+    "reply antworten",
+    "new neu neue neuer neues",
+    "next weiter nachste",
+    "cancel abbrechen",
+    "login anmelden",
+    "download herunterladen",
+    "email mail message nachricht nachrichten",
+    "file datei dateien",
+    "address adresse",
+    "share teilen freigeben",
+    "attachment anhang anhange",
 ):
     _set = frozenset(words(_group))
     for _w in _set:
@@ -103,8 +223,11 @@ def same_word(w: str, have: set[str]) -> bool:
 
 def is_address_bar(c: dict) -> bool:
     cw = set(words(candidate_text(c)))
-    return c.get("role") in TEXT_ROLES and any(x.startswith("adres") or x.startswith("addres") for x in cw) and any(
-        x.startswith("such") or x.startswith("search") for x in cw)
+    return (
+        c.get("role") in TEXT_ROLES
+        and any(x.startswith("adres") or x.startswith("addres") for x in cw)
+        and any(x.startswith("such") or x.startswith("search") for x in cw)
+    )
 
 
 @dataclass
@@ -351,8 +474,11 @@ class Resolver:
             # A table can arrive while the client is answering ax.query.
             previous = self.elements.latest if self.elements is not None else None
             cands = await self.ax_query()
-            self.last = {"target": target, "elements": None if cands is None else len(cands),
-                         "in_lists": sum(1 for c in cands or [] if c.get("role") in ROW_ROLES)}
+            self.last = {
+                "target": target,
+                "elements": None if cands is None else len(cands),
+                "in_lists": sum(1 for c in cands or [] if c.get("role") in ROW_ROLES),
+            }
             if cands is None:  # client cannot answer AX queries
                 break
             m = match_ax(target, cands)

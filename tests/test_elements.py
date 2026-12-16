@@ -329,6 +329,7 @@ def test_whole_screen_client_without_a_target_acts_by_id():
 
 def test_an_empty_table_replaces_the_previous_apps():
     """Freefall itself (or nothing) in front: the old numbers are gone."""
+
     async def run():
         async with client(target=None, capture="screen") as (ws, s):
             await send(ws, "ax.elements", **payload(FIELD))

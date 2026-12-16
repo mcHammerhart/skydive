@@ -6,6 +6,7 @@ holds transcripts, typed text and the names of screen elements, so treat it as
 private; known key shapes are scrubbed. The newest KEEP files stay.
 Turn it off with `live_log = false`.
 """
+
 from __future__ import annotations
 
 import json
@@ -26,8 +27,18 @@ class LiveLog:
         # Names sort by time, also for two sessions within one second.
         ns = time.time_ns()
         day = time.strftime("%Y%m%d-%H%M%S", time.localtime(ns // 10**9))
-        self.path = self.dir / f"{day}-{ns % 10**9:09d}.jsonl"
-        fd = os.open(self.path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
+        stem = f"{day}-{ns % 10**9:09d}"
+        # A coarse clock (Windows) can give two sessions the same time: never
+        # share a file, add a counter instead.
+        for n in range(100):
+            self.path = self.dir / (f"{stem}.jsonl" if n == 0 else f"{stem}-{n:02d}.jsonl")
+            try:
+                fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_APPEND | os.O_WRONLY, 0o600)
+                break
+            except FileExistsError:
+                continue
+        else:
+            raise FileExistsError(self.path)
         self._fh = os.fdopen(fd, "a", encoding="utf-8")
         for old in sorted(self.dir.glob("*.jsonl"))[:-KEEP]:
             old.unlink(missing_ok=True)
