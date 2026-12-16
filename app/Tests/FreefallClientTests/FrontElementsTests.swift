@@ -55,7 +55,9 @@ import Testing
 
     /// On the Mac running the tests: the Dock must not hide the whole display.
     @Test func liveStackDoesNotLetTheDockCoverTheDisplay() {
-        guard let dock = DockBar.pid, let d = NSScreen.screens.first?.frame else { return }
+        // Only with a visible Dock bar in a logged-in session: a CI runner's
+        // Dock has no bar, and its display-sized window there is not the bar's.
+        guard let dock = DockBar.pid, DockBar.frame(pid: dock) != nil, let d = NSScreen.screens.first?.frame else { return }
         let full = Executor.liveStack(target: dock).filter { $0.isTarget && $0.w >= d.width && $0.h >= d.height }
         #expect(full.isEmpty)
     }
