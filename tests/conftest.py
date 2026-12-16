@@ -39,6 +39,7 @@ WINDOWS_KNOWN_FAILURES: dict[str, str] = {
     "tests/test_chatgpt_provider.py::test_signed_out_codex_fails_with_the_sign_in_hint": POSIX_UID,
     "tests/test_chatgpt_provider.py::test_stub_process_round_trip_is_locked_down_on_the_wire": POSIX_UID,
     "tests/test_chatgpt_provider.py::test_usual_install_folders_win_over_earlier_path_folders": POSIX_UID,
+    "tests/test_chatgpt_provider.py::test_the_chatgpt_apps_codex_is_found_last": POSIX_UID,
     # tests/test_config_errors.py
     "tests/test_config_errors.py::test_explicit_config_expands_home": "Path.home() on Windows ignores the HOME the test sets",
     # tests/test_data_dir.py
@@ -52,7 +53,7 @@ WINDOWS_KNOWN_FAILURES: dict[str, str] = {
     "tests/test_elements.py::test_element_command_reaches_the_client_with_its_table": TMP_PATH,
     "tests/test_elements.py::test_planner_gets_the_table_and_acts_by_id": TMP_PATH,
     "tests/test_elements.py::test_stale_element_result_replans_on_a_newer_frame": TMP_PATH,
-    "tests/test_elements.py::test_tables_only_from_a_target_app_client": TMP_PATH,
+    "tests/test_elements.py::test_no_tables_in_private_mode_without_an_app": TMP_PATH,
     # tests/test_safety_tasks_capture.py
     "tests/test_safety_tasks_capture.py::test_run_logs_are_owner_only": POSIX_MODES,
 }
@@ -78,6 +79,13 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 # which always matches. Gate and hold tests also run as a Mac brain on every
 # runner unless they name another host, and must name the gate's platform.
 GATE_TESTS = ("tests/test_gate_", "tests/test_hold_", "tests/test_safety_tasks_capture.py")
+
+
+@pytest.fixture(autouse=True)
+def _no_live_log_in_the_home_folder(monkeypatch: pytest.MonkeyPatch):
+    """A Live session in a test must not write to ~/.freefall/live-log: only
+    the newest files stay there, so a test run would push out the user's own."""
+    monkeypatch.setattr("freefall.live.agent.open_log", lambda _config: None)
 
 
 @pytest.fixture(autouse=True)

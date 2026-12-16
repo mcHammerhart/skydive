@@ -45,14 +45,49 @@ public enum AXSearch {
         role == "AXTextField" && subrole == "AXSearchField" ? "AXSearchField" : role
     }
 
-    public static func elements(of a: NSRunningApplication?, mapping: Mapping?, limit: Int = 300, maxNodes: Int = 4000) -> (String?, [AXElementInfo]) {
-        let (name, found) = collect(of: a, mapping: mapping, limit: limit, maxNodes: maxNodes)
+    public static func elements(of a: NSRunningApplication?, mapping: Mapping?, limit: Int = maxElements, maxNodes: Int = maxNodes,
+                                visible: ((Double, Double) -> Bool)? = nil, budget: Double = 2.5) -> (String?, [AXElementInfo]) {
+        let (name, found) = collect(of: a, mapping: mapping, limit: limit, maxNodes: maxNodes, visible: visible,
+                                    deadline: Date().addingTimeInterval(budget))
         return (name, found.map(\.1))
     }
 
+    /// A Gmail inbox has about 5,500 nodes, so the old cap of 4,000 ended inside
+    /// the page. These only stop a runaway tree; time is what limits a walk.
+    public static let maxNodes = 30_000
+    public static let maxElements = 3_000
+
+    /// Roles that often have no name of their own in web pages: a mail row or a
+    /// result is named by the text inside it.
+    static let namedByContent: Set<String> = ["AXRow", "AXLink", "AXButton", "AXMenuItem"]
+
+    /// The visible text under `n`, bounded; never from a password field.
+    static func textInside(_ n: AXNode, maxChars: Int = 160, maxNodes: Int = 60) -> String {
+        var parts: [String] = []
+        var chars = 0, seen = 0
+        var stack = Array(n.children.reversed())
+        while let c = stack.popLast(), seen < maxNodes, chars < maxChars {
+            seen += 1
+            let role = c.role
+            if AXNode.textRoles.contains(role) { continue }
+            let t = role == "AXStaticText" ? (c.value ?? c.title) : ""
+            let clean = t.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !clean.isEmpty, parts.last != clean {
+                parts.append(clean)
+                chars += clean.count + 1
+            }
+            if role != "AXStaticText" { stack.append(contentsOf: c.children.reversed()) }
+        }
+        return String(parts.joined(separator: " ").prefix(maxChars))
+    }
+
     /// The walk behind `elements` and the element table (`ElementReader`):
-    /// each listed element with its AX handle.
-    static func collect(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int) -> (String?, [(AXNode, AXElementInfo)]) {
+    /// each listed element with its AX handle. With `visible`, only elements
+    /// whose centre (Quartz global points) it accepts; the front window is
+    /// then walked first, so hidden windows cannot use up the budget. The walk
+    /// stops at `deadline`.
+    static func collect(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int,
+                        visible: ((Double, Double) -> Bool)? = nil, deadline: Date? = nil) -> (String?, [(AXNode, AXElementInfo)]) {
         guard let a, let m = mapping else { return (nil, []) }
         let root = AXNode.application(pid: a.processIdentifier)
         var out: [(AXNode, AXElementInfo)] = []
@@ -65,13 +100,14 @@ public enum AXSearch {
         // inherits (ElementContext), for the brain's safety gate, and the
         // open container it sits in (`layer`).
         // The last field is true only for an open container's own entry.
-        var stack: [(AXNode, String, String, String?, Bool)] = windows.map { ($0, "", "", nil, false) }
+        var stack: [(AXNode, String, String, String?, Bool)] = (visible == nil ? windows : windows.reversed()).map { ($0, "", "", nil, false) }
         // An open container starts with the dialog text of the dialog it sits
         // in (a popover in a "Delete account?" dialog window), as it would
         // have had walked from its window: the gate reads it.
         stack += transient.reversed().map { ($0.node, "", ElementContext.inheritedDialogText($0.node), $0.layer, true) }
         var seen = 0
         while let (n, ancestor, dialog, inherited, isRoot) = stack.popLast(), seen < maxNodes, out.count < limit {
+            if let deadline, Date() >= deadline { break }
             seen += 1
             // An open container is walked once, from its own entry: not again
             // from its window, nor from a dialog window it sits in (a popover
@@ -80,12 +116,14 @@ public enum AXSearch {
             let role = n.role, subrole = n.subrole
             if isSecure(role: role, subrole: subrole) { continue }  // and nothing under it
             let layer = ElementContext.layer(role: role, subrole: subrole) ?? inherited
-            let title = n.title, label = n.label
-            if roles.contains(role), let f = n.frame, f.width > 1, f.height > 1,
+            var title = n.title
+            let label = n.label
+            if roles.contains(role), let f = n.frame, f.width > 1, f.height > 1, visible?(Double(f.midX), Double(f.midY)) ?? true,
                let p0 = m.toShot(f.minX, f.minY), let p1 = m.toShot(min(f.maxX, m.display.x + m.display.widthPt - 0.5),
                                                                      min(f.maxY, m.display.y + m.display.heightPt - 0.5))
             {
                 let id = n.identifier
+                if title.isEmpty, label.isEmpty, namedByContent.contains(role) { title = textInside(n) }
                 let placeholder = n.string("AXPlaceholderValue") ?? ""
                 let help = String((n.string(kAXHelpAttribute) ?? "").prefix(ElementContext.nameLimit))
                 let value = String((n.value ?? "").prefix(120))
@@ -200,8 +238,12 @@ extension String {
 public final class VoicePlayer {
     let engine = AVAudioEngine()
     let node = AVAudioPlayerNode()
-    let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
+    static let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
+    var format: AVAudioFormat { Self.format }
     var started = false
+    /// The speaker of an echo-cancelling mic, while one is open. Playing there
+    /// is what lets the mic subtract the agent's own voice.
+    public var echoCancelled: (() -> AVAudioPlayerNode?)?
     public var onLevel: ((Double) -> Void)?
 
     public init() {}
@@ -215,6 +257,11 @@ public final class VoicePlayer {
         let dst = buf.floatChannelData![0]
         for i in 0..<n { dst[i] = Float(Int16(littleEndian: samples[i])) / 32768 }
         onLevel?(AudioLevel.level(samples))
+        if let speaker = echoCancelled?() {
+            stop()  // never two outputs at once
+            speaker.scheduleBuffer(buf)
+            return
+        }
         if !started {
             engine.attach(node)
             engine.connect(node, to: engine.mainMixerNode, format: format)
@@ -227,6 +274,10 @@ public final class VoicePlayer {
 
     /// Barge-in: drop whatever is still queued.
     public func flush() {
+        if let speaker = echoCancelled?() {
+            speaker.stop()
+            speaker.play()
+        }
         guard started else { return }
         node.stop()
         node.play()

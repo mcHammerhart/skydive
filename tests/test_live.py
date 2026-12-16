@@ -2,6 +2,7 @@
 
 import array
 import asyncio
+from contextlib import nullcontext
 import base64
 import json
 import math
@@ -11,6 +12,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from PIL import Image
 
+from freefall.capture.ring import FrameRing
 from freefall.config import Config
 from freefall.elements import ElementStore
 from freefall.live import Resolver, make_backend, match_ax
@@ -1203,6 +1205,34 @@ def test_make_backend_specs():
         raise AssertionError
 
 
+def test_live_and_planner_know_the_open_command():
+    from freefall.brain.prompt import system_prompt
+    from freefall.commands import Command, parse_line
+    from freefall.live.agent import LIVE_PROMPT
+
+    for prompt in (LIVE_PROMPT, system_prompt(app_client=True, platform="macos")):
+        assert 'open "Google Chrome"' in prompt and 'open "gmail.com"' in prompt
+        assert "cmd+space opens Spotlight" not in prompt
+    cmd = parse_line('open "Google Chrome"')
+    assert isinstance(cmd, Command) and cmd.args["text"] == "Google Chrome"
+
+
+def test_live_act_sends_open_to_the_session():
+    from freefall.live.agent import LiveAgent
+
+    async def run():
+        session = Mock()
+        session.ring.newest.return_value = None
+        session.live_act = AsyncMock(return_value=['open "Google Chrome" (ok)'])
+        session.live_turn = lambda: nullcontext(True)
+        agent = LiveAgent(session, Mock(), Mock(), Mock())
+        out = await agent.tool_act(['open "Google Chrome"'])
+        assert out["ok"], out
+        session.live_act.assert_awaited_once_with(['open "Google Chrome"'])
+
+    asyncio.run(run())
+
+
 def test_gemini_events_respects_interaction_status_and_tool_cancel():
     b = GeminiLiveBackend(api_key="k")
     b.session = StubGeminiSession(
@@ -1326,6 +1356,33 @@ def test_live_agent_cancels_inflight_tool_on_tool_cancel():
         await s.live_stop()
 
     asyncio.run(run())
+
+
+def test_open_reaches_the_app_without_a_screen_image():
+    """Screen Recording denied: no frame ever arrives, `open` must still work."""
+
+    async def run():
+        s, _ = local_session()
+        s.local, s.mode, s.modes, s.ring = False, "background", ["background"], FrameRing()
+        s.fresh_after = s.clock.now()  # as after Esc twice
+        s.emit, sent = AsyncMock(), []
+
+        async def request(key, kind, timeout, **data):
+            sent.append((kind, data))
+            return {"ok": True}
+
+        s.request = request
+        out = await asyncio.wait_for(s.live_act(['open "Google Chrome"']), 2)
+        s.fresh_after = None
+        with pytest.raises(ValueError, match="Screen Recording"):
+            await s.live_act(["press cmd+l"])
+        return out, sent
+
+    out, sent = asyncio.run(run())
+    assert out == ['open "Google Chrome" (ok)']
+    assert [k for k, _ in sent] == ["computer.commands"]
+    cmd = sent[0][1]["cmds"][0]
+    assert cmd["line"] == 'open "Google Chrome"' and "frame_seq" not in cmd
 
 
 def test_live_missing_key_keeps_session_available_for_retry(monkeypatch, capsys):

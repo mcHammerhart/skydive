@@ -62,15 +62,19 @@ public struct ElementEntry<Ref> {
 }
 
 public enum ElementOrdering {
-    public static let defaultLimit = 150
+    public static let defaultLimit = 250
 
     /// What sits in an open menu, popover, sheet or dialog first (`layer`):
     /// it is on top, and a cap must never cut it for controls behind it.
     /// Then, within each, visible and actionable first (enabled controls,
     /// then disabled ones, then text and images), each group in reading
-    /// order; capped at `limit` and numbered from 1. Returns the entries and
+    /// order; capped at `limit` and numbered from 1. `last` (the Dock's icons)
+    /// goes after them and is not cut for them. Returns the entries and
     /// whether any were cut.
-    public static func numbered<Ref>(_ items: [ElementEntry<Ref>], limit: Int = defaultLimit) -> ([ElementEntry<Ref>], Bool) {
+    public static func numbered<Ref>(_ items: [ElementEntry<Ref>], limit: Int = defaultLimit, last: [ElementEntry<Ref>] = [])
+        -> ([ElementEntry<Ref>], Bool)
+    {
+        let tail = last.prefix(max(0, limit))
         func group(_ e: ElementEntry<Ref>) -> Int {
             (e.info.layer == nil ? 3 : 0) + (e.actionable ? (e.snapshot.enabled ? 0 : 1) : 2)
         }
@@ -79,12 +83,12 @@ public enum ElementOrdering {
             let kb = (group(b.element), b.element.info.y / 8, b.element.info.x, b.offset)
             return ka < kb
         }.map(\.element)
-        var out = Array(sorted.prefix(max(0, limit)))
+        var out = Array(sorted.prefix(max(0, limit) - tail.count)) + tail
         for i in out.indices {
             out[i].info.n = i + 1
             out[i].info.enabled = out[i].snapshot.enabled ? nil : false
         }
-        return (out, items.count > out.count)
+        return (out, items.count + last.count > out.count)
     }
 
     /// Same elements, same names, same rects: the brain's table still holds.

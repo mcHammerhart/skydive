@@ -86,11 +86,21 @@ public final class Executor {
     /// target is not running. Replaceable in tests.
     public lazy var windowStack: () -> [StackedWindow]? = { [unowned self] in
         guard let name = self.targetApp, let pid = Apps.find(name)?.processIdentifier else { return nil }
+        return Self.liveStack(target: pid)
+    }
+    /// Without a target app: the same stack with one process marked as the
+    /// target (the app an element belongs to). Replaceable in tests.
+    public var stackForApp: (pid_t) -> [StackedWindow] = { Executor.liveStack(target: $0) }
+
+    /// Every on-screen window right now, front to back, `pid`'s marked as target.
+    static func liveStack(target pid: pid_t) -> [StackedWindow] {
         guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             return []
         }
         let own = OwnWindows.snapshot()
-        return Self.clickStack(info, target: pid, own: self.ownPID, ownClickThrough: own.clickThrough, ownTakingClicks: own.takingClicks)
+        return clickStack(info, target: pid, own: ProcessInfo.processInfo.processIdentifier,
+                          ownClickThrough: own.clickThrough, ownTakingClicks: own.takingClicks,
+                          dock: DockBar.pid.map { ($0, DockBar.frame(pid: $0)) })
     }
 
     /// The windows a HID click can land on, front to back, from
@@ -100,18 +110,28 @@ public final class Executor {
     /// with alpha 0 are dropped. Freefall's own windows are dropped only when
     /// they ignore mouse events (`ownClickThrough`, by window number), and
     /// the parts of those that still take clicks (`ownTakingClicks`, Quartz
-    /// global points) go on top as blocking.
+    /// global points) go on top as blocking. The Dock's display-sized window
+    /// counts only where its bar is (`dock`; no bar: it is hidden); another
+    /// one over the same area (Mission Control) blocks as usual.
     static func clickStack(_ info: [[String: Any]], target pid: pid_t, own: pid_t,
-                           ownClickThrough: Set<Int>, ownTakingClicks: [CGRect]) -> [StackedWindow] {
+                           ownClickThrough: Set<Int>, ownTakingClicks: [CGRect],
+                           dock: (pid: pid_t, bar: CGRect?)? = nil) -> [StackedWindow] {
         var out = ownTakingClicks.map {
             StackedWindow(x: Double($0.minX), y: Double($0.minY), w: Double($0.width), h: Double($0.height), isTarget: false, owner: "Freefall")
         }
+        var dockWindows: [CGRect] = []
         for w in info {
             guard let b = w[kCGWindowBounds as String] as? [String: CGFloat] else { continue }
             if let a = (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue, a <= 0 { continue }
             let owner = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value
             if owner == own, let n = (w[kCGWindowNumber as String] as? NSNumber)?.intValue, ownClickThrough.contains(n) { continue }
-            out.append(StackedWindow(x: Double(b["X"] ?? 0), y: Double(b["Y"] ?? 0), w: Double(b["Width"] ?? 0), h: Double(b["Height"] ?? 0),
+            var r = CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0)
+            if let dock, owner == dock.pid, (w[kCGWindowLayer as String] as? NSNumber)?.intValue == DockBar.layer, !dockWindows.contains(r) {
+                dockWindows.append(r)
+                guard let bar = dock.bar, r.intersects(bar) else { continue }
+                r = r.intersection(bar)
+            }
+            out.append(StackedWindow(x: Double(r.minX), y: Double(r.minY), w: Double(r.width), h: Double(r.height),
                                      isTarget: owner == pid && owner != own, owner: w[kCGWindowOwnerName as String] as? String))
         }
         return out
@@ -138,6 +158,8 @@ public final class Executor {
 
     /// The frontmost app's pid: where drive-mode key events land.
     public var frontmostPID: () -> pid_t? = { Apps.frontmost?.processIdentifier }
+    /// The Dock's process. Replaceable in tests.
+    var dockPID: () -> pid_t? = { DockBar.pid }
     /// Private mode: the process instance capture is bound to (the app the
     /// user shares). The session sets it; nil falls back to the target app
     /// by name, taken once per command.
@@ -681,7 +703,8 @@ public final class Executor {
     // MARK: - open "name"
 
     /// Name -> app or folder on this Mac (OpenTarget), else a running app by
-    /// name or bundle id. Replaceable in tests.
+    /// name or bundle id, else (a guess, so last) an app whose name ends with
+    /// the words. Replaceable in tests.
     public var resolveOpen: (String) -> OpenTarget? = { name in
         let fm = FileManager.default
         let isFolder: (String) -> Bool = { p in
@@ -693,7 +716,10 @@ public final class Executor {
             return t
         }
         if !name.hasPrefix("/"), !name.hasPrefix("~"), let url = Apps.find(name)?.bundleURL { return .app(path: url.path) }
-        return ApplicationNames.installed(name)
+        // An app's localized name, then (a guess, so last) the last words of one app's name.
+        if let t = ApplicationNames.installed(name) { return t }
+        return OpenTarget.resolveByLastWords(name, home: fm.homeDirectoryForCurrentUser.path,
+                                             list: { (try? fm.contentsOfDirectory(atPath: $0)) ?? [] })
     }
 
     /// Opens the app (NSWorkspace) or the folder (in Finder). `activate`:
@@ -735,6 +761,16 @@ public final class Executor {
         return failed ? "open_failed" : nil
     }
 
+    /// The app the last successful `open` launched or brought forward.
+    var lastOpenedApp: String?
+
+    /// Can this app open web pages (Chrome, Safari, Firefox, ...)?
+    static func isBrowser(_ path: String) -> Bool {
+        guard let probe = URL(string: "https://example.com") else { return false }
+        let app = URL(fileURLWithPath: path).standardizedFileURL
+        return NSWorkspace.shared.urlsForApplications(toOpen: probe).contains { $0.standardizedFileURL == app }
+    }
+
     /// Set by the session. Missing capture identity must never select a default browser.
     public var targetBrowser: () -> URL? = { nil }
     public var defaultHandler: (URL) -> URL? = { NSWorkspace.shared.urlForApplication(toOpen: $0) }
@@ -749,14 +785,15 @@ public final class Executor {
     }
 
     /// `open "name"`: no input events. Dry-run resolves and reports only.
-    /// Background opens without bringing anything forward; drive brings it
-    /// forward. A session with a target app opens only that app. Drive
-    /// reports only the opened app's display name for verification.
+    /// Without a target app the opened app comes forward in every mode: the
+    /// user asked for it, and the next commands and frames must be about it.
+    /// A session with a target app opens only that app, and only drive brings
+    /// it forward. Drive reports only the opened app's display name.
     func open(_ name: String) -> ExecOutcome {
         func fail(_ why: String) -> ExecOutcome { ExecOutcome(ok: false, error: why, via: "none") }
         // execute() refuses this first in Guide; kept here too so no path opens an app.
         if mode == .guide { return fail(Self.guideRefusal) }
-        let target: OpenTarget
+        var target: OpenTarget
         do {
             if let url = try OpenTarget.linkURL(name) {
                 var browser: URL?
@@ -778,8 +815,18 @@ public final class Executor {
         }
         let kind: String
         switch target {
-        case .link(let url, _):
-            kind = url.scheme?.lowercased() == "mailto" ? "draft" : "url"
+        case .link(let url, let browser):
+            let draft = url.scheme?.lowercased() == "mailto"
+            kind = draft ? "draft" : "url"
+            if targetApp != nil {
+                // `gmail.com` without a scheme comes from resolveOpen, so check here too.
+                guard !draft, let app = browser ?? targetBrowser() else { return fail("off_target_app") }
+                target = .link(url: url, browser: app)
+            } else if !draft, browser == nil, let b = lastOpenedApp, Self.isBrowser(b) {
+                // "open Chrome, then open gmail.com": the page goes to the browser
+                // just opened, else to the default browser.
+                target = .link(url: url, browser: URL(fileURLWithPath: b))
+            }
         case .app(let path):
             kind = "app"
             if !isTargetApp(path) { return fail("off_target_app") }
@@ -791,9 +838,10 @@ public final class Executor {
             return ExecOutcome(ok: true, via: "dry-run", postedAt: clock.now(), observed: ["open": kind])
         }
         let t = clock.now()
-        if let err = performOpen(target, mode == .drive) { return fail(err) }
-        // Background opens without bringing the app forward, so nothing says
-        // where the next keys go: a `press cmd+l` straight after `open
+        if !held.isEmpty { releaseAll() }  // never carry held input into another app
+        if let err = performOpen(target, mode == .drive || targetApp == nil) { return fail(err) }
+        if case .app(let path) = target { lastOpenedApp = path }
+        // Nothing says where the next keys go: a `press cmd+l` straight after `open
         // "Safari"` came back as no_target_app, or went to the app used before.
         // The app just opened is now the one that receives pointless commands
         // (keys, typing) until a click names another.
@@ -851,6 +899,22 @@ public final class Executor {
 
     // MARK: element commands (press #N, type #N "...", focus #N)
 
+    /// The process element commands may act in, or why not. With a target app,
+    /// that app only. Without one (the whole screen), the app the element was
+    /// listed from; in drive mode it must still be in front, otherwise the
+    /// table is of an earlier app and the brain replans. The Dock's icons are
+    /// listed with every app and the Dock is never in front, so they always may.
+    func elementPID(listed pid: pid_t) -> (pid: pid_t?, error: String?) {
+        if let name = targetApp {
+            guard let target = Apps.find(name)?.processIdentifier else { return (nil, "no_target_app") }
+            return pid == target ? (target, nil) : (nil, "off_target_element")
+        }
+        if pid == ownPID { return (nil, "off_target_element") }
+        if pid == dockPID() { return (pid, nil) }
+        if mode == .drive && frontmostPID() != pid { return (nil, "stale_target") }
+        return (pid, nil)
+    }
+
     /// Act on an element of an `ax.elements` table. Refuses an element that
     /// is not in the target app (`off_target_element`) and one whose role,
     /// name or frame changed since the table was sent (`stale_target`).
@@ -871,8 +935,9 @@ public final class Executor {
             ExecOutcome(ok: false, error: why, via: "none", observed: detail.map { ["detail": $0] } ?? [:])
         }
         if mode == .guide && !cmd.isGuideSafe { return fail(Self.guideRefusal) }
-        guard let name = targetApp, let pid = Apps.find(name)?.processIdentifier else { return fail("no_target_app") }
-        guard expected.pid == pid, node.pid == pid else { return fail("off_target_element") }
+        let owner = elementPID(listed: expected.pid)
+        guard let pid = owner.pid else { return fail(owner.error ?? "off_target_element") }
+        guard node.pid == pid else { return fail("off_target_element") }
         let now = ElementReader.snapshot(node)
         if let why = ElementCheck.changed(expected, now) { return fail("stale_target", why) }
         guard let now else { return fail("stale_target", "element gone") }
@@ -905,6 +970,11 @@ public final class Executor {
             if axOnly { return Self.axFocusFailed }
             guard let p = center, let m = mapping, let shot = m.toShot(Double(p.x), Double(p.y)) else {
                 return fail("no_frame_mapping")
+            }
+            // Without a target app a click reaches whatever window is on top.
+            if targetApp == nil, mode != .dryRun,
+               !CaptureSource.showsTarget(Double(p.x), Double(p.y), stack: stackForApp(pid)) {
+                return fail("stale_target", "element covered by another window")
             }
             switch c {
             case .click: return execute(.click(x: shot.x, y: shot.y, button: .left, count: 1), mapping: m)

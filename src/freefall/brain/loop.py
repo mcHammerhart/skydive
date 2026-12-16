@@ -302,6 +302,16 @@ def global_shortcut(cmd: Command, platform: str | None = None) -> bool:
     return keys in GLOBAL_COMBOS[resolve_platform(platform)]
 
 
+_WEB = re.compile(r"^(https?://\S+|(localhost|[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,24})(:\d+)?(/\S*)?)$", re.I)
+
+
+def looks_like_web(name: str) -> bool:
+    """`open "gmail.com"` / `open "https://..."`: a page, not an app name.
+    The client decides for real (OpenTarget.webURL); this only steers checks."""
+    n = name.strip()
+    return bool(_WEB.match(n)) and not n.lower().endswith(".app")
+
+
 def same_app(opened: str, front: str) -> bool:
     """Is `front` (the frontmost app's name) what `open "opened"` asked for?
     Loose: "Chrome" matches "Google Chrome"; a folder opens in Finder."""
@@ -1457,7 +1467,7 @@ class Brain:
             self.tasks.note_for(note_task_id, cmd.args["text"])
         if cmd.verb == "open" and res.error is None:
             # A URL names a resource, not the browser or mail app that handles it.
-            if SCHEME.match(cmd.args["text"].strip()):
+            if SCHEME.match(cmd.args["text"].strip()) or looks_like_web(cmd.args["text"]):
                 self._opened = None
             else:
                 self._opened = res.opened_app or cmd.args["text"]

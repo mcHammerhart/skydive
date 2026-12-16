@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+import unicodedata
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
@@ -34,18 +35,30 @@ BUTTON_ROLES = {
     "AXTab",
     "AXMenuItem",
 }
+ROW_ROLES = {"AXRow", "AXCell"}
+TAB_ROLES = {"AXTab", "AXRadioButton"}
+# Keys are normalized like `words` does: lower case, no accents, no plural s.
 ROLE_WORDS: dict[str, set[str]] = {
-    "field": TEXT_ROLES,
-    "box": TEXT_ROLES,
-    "input": TEXT_ROLES,
-    "textbox": TEXT_ROLES,
-    "searchbox": TEXT_ROLES,
-    "bar": TEXT_ROLES,
-    "button": BUTTON_ROLES,
-    "link": {"AXLink"},
-    "checkbox": {"AXCheckBox"},
-    "tab": {"AXTab", "AXRadioButton"},
-    "menu": {"AXMenuItem", "AXMenuButton", "AXPopUpButton", "AXMenuBarItem"},
+    **dict.fromkeys(
+        ("field", "box", "input", "textbox", "searchbox", "bar", "feld", "textfeld", "eingabefeld", "leiste"),
+        TEXT_ROLES,
+    ),
+    **dict.fromkeys(("button", "knopf", "schaltflache", "taste"), BUTTON_ROLES),
+    **dict.fromkeys(("link", "verknupfung"), {"AXLink"}),
+    **dict.fromkeys(("checkbox", "kastchen", "kontrollkastchen"), {"AXCheckBox"}),
+    **dict.fromkeys(("tab", "reiter", "registerkarte"), TAB_ROLES),
+    **dict.fromkeys(("menu",), {"AXMenuItem", "AXMenuButton", "AXPopUpButton", "AXMenuBarItem"}),
+    **dict.fromkeys(("row", "zeile"), ROW_ROLES),
+}
+# Words for one entry of a list. They name a row unless the target also names
+# another kind of element ("email field").
+ROW_WORDS = {"email", "mail", "message", "nachricht"}
+# German compounds -> what they say separately.
+COMPOUNDS = {
+    "suchfeld": ["suche", "feld"],
+    "suchleiste": ["suche", "leiste"],
+    "adressleiste": ["adresse", "leiste"],
+    "adresszeile": ["adresse", "feld"],
 }
 ORDINALS = {
     "first": 1,
@@ -65,6 +78,23 @@ ORDINALS = {
     "ninth": 9,
     "tenth": 10,
     "last": -1,
+    "newest": 1,
+    "latest": 1,
+    **{
+        stem + end: n
+        for stem, n in (
+            ("erste", 1),
+            ("oberste", 1),
+            ("neueste", 1),
+            ("neuste", 1),
+            ("zweite", 2),
+            ("dritte", 3),
+            ("vierte", 4),
+            ("funfte", 5),
+            ("letzte", -1),
+        )
+        for end in ("", "n", "r")
+    },
 }
 STOP = {
     "the",
@@ -95,17 +125,109 @@ STOP = {
     "open",
     "press",
     "tap",
+    "from",
+    "by",
+    "about",
+    "titled",
+    "subject",
+    "sender",
+    "der",
+    "die",
+    "das",
+    "den",
+    "dem",
+    "des",
+    "ein",
+    "eine",
+    "einen",
+    "einer",
+    "im",
+    "auf",
+    "am",
+    "von",
+    "vom",
+    "mit",
+    "zu",
+    "zum",
+    "zur",
+    "fur",
+    "und",
+    "bitte",
+    "offne",
+    "offnen",
+    "klick",
+    "klicke",
+    "liste",
+    "seite",
+    "fenster",
+    "bildschirm",
+    "betreff",
+    "absender",
+    "namen",
 }
+# Where a row is, not what it says: "the first email in Gmail".
+PLACES = {"gmail", "outlook", "chrome", "browser", "safari", "inbox", "posteingang"}
 INTERACTIVE = (
     TEXT_ROLES | BUTTON_ROLES | {"AXCell", "AXRow", "AXMenuBarItem", "AXDisclosureTriangle", "AXImage", "AXStaticText"}
 )
 
 
 def words(text: str) -> list[str]:
+    """Lower-case words without accents ("Öffnen" -> "offnen") or a plural s."""
+    plain = unicodedata.normalize("NFKD", text.casefold())
+    plain = "".join(ch for ch in plain if not unicodedata.combining(ch))
     out = []
-    for w in re.findall(r"[a-z0-9]+", text.lower()):
+    for w in re.findall(r"[^\W_]+", re.sub(r"\be-mail", "email", plain)):
         out.append(w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w)
     return out
+
+
+# The user, the model and the app may each use English or German.
+_SAME: dict[str, frozenset[str]] = {}
+for _group in (
+    "search suche suchen durchsuchen",
+    "inbox posteingang",
+    "compose schreiben verfassen",
+    "send senden absenden",
+    "sent gesendet",
+    "draft entwurf entwurfe",
+    "settings einstellung einstellungen",
+    "close schliessen",
+    "back zuruck",
+    "save speichern",
+    "delete loschen",
+    "reply antworten",
+    "new neu neue neuer neues",
+    "next weiter nachste",
+    "cancel abbrechen",
+    "login anmelden",
+    "download herunterladen",
+    "email mail message nachricht nachrichten",
+    "file datei dateien",
+    "address adresse",
+    "share teilen freigeben",
+    "attachment anhang anhange",
+):
+    _set = frozenset(words(_group))
+    for _w in _set:
+        _SAME[_w] = _set
+
+
+def same_word(w: str, have: set[str]) -> bool:
+    """Is `w`, a longer or shorter form of it, or its translation in `have`?"""
+    for v in _SAME.get(w, (w,)):
+        if v in have or (len(v) > 2 and any(len(x) > 2 and (x.startswith(v) or v.startswith(x)) for x in have)):
+            return True
+    return False
+
+
+def is_address_bar(c: dict) -> bool:
+    cw = set(words(candidate_text(c)))
+    return (
+        c.get("role") in TEXT_ROLES
+        and any(x.startswith("adres") or x.startswith("addres") for x in cw)
+        and any(x.startswith("such") or x.startswith("search") for x in cw)
+    )
 
 
 @dataclass
@@ -136,9 +258,7 @@ def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) ->
     if not target_words:
         s = 0.6 if roles else 0.0
     else:
-        hit = sum(
-            1 for w in target_words if w in cw or any(x.startswith(w) or w.startswith(x) for x in cw if len(x) > 2)
-        )
+        hit = sum(1 for w in target_words if same_word(w, cw))
         s = hit / len(target_words)
     role = c.get("role", "")
     if roles:
@@ -149,18 +269,32 @@ def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) ->
         s *= 0.6
     if c.get("w", 1) <= 0 or c.get("h", 1) <= 0:
         s = 0.0
-    return min(s, 1.0)
+    s = min(s, 1.0)
+    if role in TAB_ROLES and not (roles and role in roles):
+        # A tab is named after its page, so it half matches everything on it
+        # ("first email in Gmail"). Without the word "tab" only a full match
+        # counts, and an element of the page wins over it.
+        s = 0.9 if target_words and s >= 1.0 else 0.0
+    elif is_address_bar(c) and not any(w.startswith(("adres", "addres", "url")) for w in target_words):
+        s *= 0.7  # "search field" means the page's own field when there is one
+    return s
 
 
-def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tuple[dict, float] | None:
+def match_ax(target: str, candidates: list[dict], threshold: float = 0.6) -> tuple[dict, float] | None:
     """Best AX candidate for a description, with ordinals ("second result")."""
-    toks = words(target)
+    toks = [p for t in words(target) for p in COMPOUNDS.get(t, [t])]
     ordinal = next((ORDINALS[t] for t in toks if t in ORDINALS), None)
     roles: set[str] | None = None
     for t in toks:
         if t in ROLE_WORDS:
             roles = (roles or set()) | ROLE_WORDS[t]
     content = [t for t in toks if t not in STOP and t not in ORDINALS and t not in ROLE_WORDS]
+    if any(t in ROW_WORDS for t in content) and roles is None and (ordinal is not None or len(content) > 1):
+        present = {c.get("role") for c in candidates}
+        roles = {"AXRow"} if "AXRow" in present else {"AXCell"}
+        content = [t for t in content if t not in ROW_WORDS and t not in PLACES]
+        if not content and ordinal is None:
+            return None  # "the email in Gmail": which one?
     scored = [(score_candidate(content, roles, c), c) for c in candidates]
     scored = [(s, c) for s, c in scored if s > 0]
     if not scored:
@@ -271,6 +405,7 @@ class Resolver:
         self.chooser = chooser  # a Decider; None disables the choice tier
         self.max_choices = max_choices
         self.stats = {"ax": 0, "ax_choice": 0, "grounder": 0, "miss": 0}
+        self.last: dict[str, Any] = {}  # how the last target was looked up, for the live log
 
     def _found(self, c: dict, via: str, t0: float, score: float) -> Found:
         return Found(
@@ -339,12 +474,18 @@ class Resolver:
             # A table can arrive while the client is answering ax.query.
             previous = self.elements.latest if self.elements is not None else None
             cands = await self.ax_query()
+            self.last = {
+                "target": target,
+                "elements": None if cands is None else len(cands),
+                "in_lists": sum(1 for c in cands or [] if c.get("role") in ROW_ROLES),
+            }
             if cands is None:  # client cannot answer AX queries
                 break
             m = match_ax(target, cands)
             if m:
                 c, s = m
                 self.stats["ax"] += 1
+                self.last.update(via="ax", label=describe(c)[:120], score=round(s, 2))
                 return self._found(c, "ax", t0, s)
             remaining = deadline - time.perf_counter()
             if remaining <= 0:
@@ -354,18 +495,22 @@ class Resolver:
             c = await self._choose(target, cands)
             if c is not None:
                 self.stats["ax_choice"] += 1
+                self.last.update(via="ax+choice", label=describe(c)[:120])
                 return self._found(c, "ax+choice", t0, 0.8)
         frame = self.frame()
         if self.grounder is not None and frame is not None:
             try:
                 async with asyncio.timeout(15):
                     pt = await self.grounder.locate(target, frame)
-            except Exception:
+            except Exception as exc:
+                self.last["grounder_error"] = f"{type(exc).__name__}: {exc}"[:200]
                 pt = None
             if pt:
+                self.last.update(via="picture", x=pt[0], y=pt[1])
                 self.stats["grounder"] += 1
                 return Found(
                     pt[0], pt[1], target, f"grounder:{self.grounder.name}", (time.perf_counter() - t0) * 1000, 0.7
                 )
         self.stats["miss"] += 1
+        self.last.update(via="not found", target=target)
         return None

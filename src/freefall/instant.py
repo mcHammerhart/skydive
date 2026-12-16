@@ -274,6 +274,8 @@ def match(
         return Intent("type", text=body)
 
     if verb == "open" and rest:
+        if re.match(r"^\S+\.\S+\s+(in|on|with)\s+\S", rest, flags=re.I):
+            return None  # "open gmail.com in Chrome": the model opens Chrome, then the page
         name = re.sub(r"^(the|my)\s+", "", rest, flags=re.I).strip()
         name = re.sub(r"\s(app|application)$", "", name, flags=re.I).strip()
         name = re.sub(r"\sfolder$", "", name, flags=re.I).strip()

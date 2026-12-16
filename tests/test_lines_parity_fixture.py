@@ -185,8 +185,13 @@ def _jsonable(v):
     return json.loads(json.dumps(v, ensure_ascii=False))
 
 
-def test_element_tables_and_stores_are_the_same():
+def test_element_tables_and_stores_are_the_same(monkeypatch):
+    from freefall import elements
     from freefall.elements import ElementStore, parse_table
+
+    # The fixture is generated with the original's 150-element limit; this
+    # fork lets the prompt carry 250 (Chrome and Gmail pages).
+    monkeypatch.setattr(elements, "MAX_ELEMENTS", 150)
 
     act = fixture()["act"]
     assert len(act["ax"]) >= 30

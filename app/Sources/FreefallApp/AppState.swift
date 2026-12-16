@@ -756,6 +756,7 @@ final class AppState: ObservableObject {
             cfg.speechKey = { nil }
         }
         let s = ClientSession(config: cfg, overlay: overlay)
+        s.voice.echoCancelled = { [weak mic] in mic?.speaker }
         wire(s)
         status = .connecting
         session = s
@@ -931,7 +932,7 @@ final class AppState: ObservableObject {
             self.session?.sendAudio(c, seq: self.audioSeq)
         }
         mic.deviceID = chosenMicrophone
-        do { try mic.start() } catch {
+        do { try mic.start(echoCancelling: true) } catch {
             overlay.model.showError("Microphone unavailable")
             return
         }
@@ -966,7 +967,7 @@ final class AppState: ObservableObject {
         }
         mic.deviceID = chosenMicrophone
         do {
-            try mic.start()
+            try mic.start(echoCancelling: true)  // same kind as Live, see MicStreamer.start
             listening = true
             overlay.model.set(state: .listening)
         } catch {

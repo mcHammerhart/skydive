@@ -34,6 +34,18 @@ def target(cmd, frame):
     )
 
 
+NO_SCREEN = (
+    "Freefall cannot see the screen. Ask the user to allow Freefall under System Settings > "
+    'Privacy & Security > Screen Recording and restart it. open "App name" works without it.'
+)
+
+
+def blind(lines):
+    """True when every line works without a screen image (only `open "..."`)."""
+    cmds = [parse_line(line) for line in lines]
+    return bool(cmds) and all(isinstance(c, Command) and c.verb == "open" for c in cmds)
+
+
 CLIPBOARD_NOTICE = "I copied a picture to your clipboard. It replaced what you had copied before."
 
 # Windows Drive types one character per SendInput call with a 15 ms pause
@@ -281,10 +293,10 @@ class WireSink(Executor):
         item = dict(
             cmd_id=s.cmd_id,
             line=cmd.raw,
-            seq=frame.seq,
-            frame_seq=frame.seq,
             mode=s.mode,
         )
+        if frame is not None:  # `open` may run before the first frame
+            item.update(seq=frame.seq, frame_seq=frame.seq)
         if point := target(cmd, frame):
             item["target"] = point
         if cmd.verb == "copy":
@@ -318,7 +330,7 @@ class WireSink(Executor):
             s.action_times.append(
                 dict(
                     line=cmd.raw,
-                    frame_t=frame.t,
+                    frame_t=frame.t if frame else None,
                     decided_t=decided,
                     posted_t=client_to_session(reply.get("at"), s.ring.newest()),
                     acked_t=acked,
@@ -623,10 +635,13 @@ class SessionBrain(Brain):
 
     async def raw(self, lines):
         frame = self.ring.newest()
-        if not frame or not lines:
-            raise ValueError("need a frame and at least one command")
-        table = self.elements.for_frame(frame.width, frame.height) if self.elements else None
-        commands = [parse_line(line, width=frame.width, height=frame.height, elements=table) for line in lines]
+        if not lines:
+            raise ValueError("need at least one command")
+        if not frame and not blind(lines):
+            raise ValueError(NO_SCREEN)
+        width, height = (frame.width, frame.height) if frame else (None, None)
+        table = self.elements.for_frame(width, height) if frame and self.elements else None
+        commands = [parse_line(line, width=width, height=height, elements=table) for line in lines]
         if any(not isinstance(c, Command) or "\n" in line or "\r" in line for c, line in zip(commands, lines)):
             raise ValueError("invalid command batch")
         self.task = "Direct commands"
@@ -634,7 +649,7 @@ class SessionBrain(Brain):
             try:
                 for i, cmd in enumerate(commands, 1):
                     t = self.clock.now()
-                    await self._dispatch(cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame)
+                    await self._dispatch(cmd, ActionTiming(1, i, cmd.raw, frame.t if frame else t, t, t, t, t), frame)
                     last = self.timings[-1].extra
                     if self.interrupted.is_set() or last["verdict"] == "deny" and not last.get("soft"):
                         break

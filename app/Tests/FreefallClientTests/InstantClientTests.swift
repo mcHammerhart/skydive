@@ -44,13 +44,13 @@ import Testing
         }
     }
 
-    @Test func backgroundLinksRouteToTheHandlerWithoutActivatingIt() {
+    @Test func backgroundLinksRouteKeysToTheHandler() {
         let opens = Opens()
         let e = executor(.background, opens: opens)
         e.defaultHandler = { _ in URL(fileURLWithPath: "/Applications/Browser.app") }
         e.runningPID = { $0 == "/Applications/Browser.app" ? 4242 : nil }
         #expect(e.execute(.open(target: "https://example.com"), mapping: nil).ok)
-        #expect(e.lastPID == 4242 && opens.calls.first?.1 == false)
+        #expect(e.lastPID == 4242 && opens.calls.first?.1 == true)  // no target app: the page comes forward
     }
 
     @Test func privateLinksRequireTheBoundBrowser() throws {
@@ -112,12 +112,12 @@ import Testing
         var out = executor(.dryRun, opens: opens).execute(.open(target: "Safari"), mapping: nil)
         #expect(out.ok && out.via == "dry-run" && out.observed["open"] == "app" && out.planned.isEmpty)
         #expect(opens.calls.isEmpty)
-        // Background opens without bringing it forward; drive brings it forward.
+        // Without a target app, the opened app comes forward in background too.
         out = executor(.background, opens: opens).execute(.open(target: "Safari"), mapping: nil)
         #expect(out.ok && out.via == "workspace")
         out = executor(.drive, opens: opens).execute(.open(target: "downloads"), mapping: nil)
         #expect(out.ok && out.observed["open"] == "folder")
-        #expect(opens.calls.map(\.1) == [false, true])
+        #expect(opens.calls.map(\.1) == [true, true])
         // Not found, in every mode, and no event is ever posted (Guide refuses
         // before it even looks the name up).
         for mode in InputMode.allCases {
@@ -200,6 +200,33 @@ import Testing
         #expect(e.execute(.open(target: "downloads"), mapping: nil).error == "off_target_app")
         #expect(e.execute(.open(target: "FixtureApp"), mapping: nil).ok)
         #expect(opens.calls.count == 1)
+        // Background with a target still opens without taking focus.
+        #expect(executor(.background, target: "FixtureApp", opens: opens).execute(.open(target: "FixtureApp"), mapping: nil).ok)
+        #expect(opens.calls.map(\.1) == [true, false])
+    }
+
+    /// "Open Chrome, then open gmail.com": an address without a scheme follows
+    /// the same rules as a link. Private mode keeps it in the shared browser.
+    @Test func aBareAddressOpensLikeALink() {
+        let page = URL(string: "https://gmail.com")!
+        for mode in [InputMode.background, .drive] {
+            let e = Executor(mode: mode, targetApp: nil)
+            e.resolveOpen = { _ in .link(url: page, browser: nil) }
+            e.defaultHandler = { _ in nil }
+            var opened: [OpenTarget] = []
+            e.performOpen = { t, _ in opened.append(t); return nil }
+            #expect(e.execute(.open(target: "gmail.com"), mapping: nil).observed["open"] == "url")
+            #expect(opened == [.link(url: page, browser: nil)])
+        }
+        let shared = Executor(mode: .background, targetApp: "Browser")
+        shared.resolveOpen = { _ in .link(url: page, browser: nil) }
+        var opened: [OpenTarget] = []
+        shared.performOpen = { t, _ in opened.append(t); return nil }
+        #expect(shared.execute(.open(target: "gmail.com"), mapping: nil).error == "off_target_app" && opened.isEmpty)
+        let browser = URL(fileURLWithPath: "/Applications/Browser.app")
+        shared.targetBrowser = { browser }
+        #expect(shared.execute(.open(target: "gmail.com"), mapping: nil).ok)
+        #expect(opened == [.link(url: page, browser: browser)])
     }
 
     @Test func instantLinesParseOnTheClient() {
