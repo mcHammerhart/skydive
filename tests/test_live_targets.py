@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import stat
 
 from freefall.config import Config
@@ -111,8 +112,9 @@ def test_live_log_is_private_scrubbed_and_bounded(tmp_path):
         log.write({"late": 1})  # ignored after close
     files = list((tmp_path / "live-log").glob("*.jsonl"))
     assert len(files) == KEEP
-    assert stat.S_IMODE(log.path.stat().st_mode) == 0o600
-    assert stat.S_IMODE(log.dir.stat().st_mode) == 0o700
+    if os.name != "nt":  # Windows has no POSIX modes
+        assert stat.S_IMODE(log.path.stat().st_mode) == 0o600
+        assert stat.S_IMODE(log.dir.stat().st_mode) == 0o700
     rows = [json.loads(line) for line in log.path.read_text(encoding="utf-8").splitlines()]
     assert len(rows) == 1 and rows[0]["user"] == "öffne Gmail" and "sk-abc" not in rows[0]["note"]
     assert open_log(Config(data_dir=str(tmp_path), live_log=False)) is None
