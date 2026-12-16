@@ -13,10 +13,13 @@ whole screen it lists only elements of the app in front that no other window
 covers, and the names of the Dock's icons. Elements whose centre is outside the frame are dropped here as well,
 so nothing the screenshot does not show reaches a model through the table.
 """
+
 from __future__ import annotations
 
 import asyncio
 import time
+import unicodedata
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -26,20 +29,57 @@ MAX_ELEMENTS = 250  # what the prompt may carry; the client sends at most this m
 MAX_WIRE_ELEMENTS = 300  # a table longer than this is refused outright
 MAX_TEXT = 200
 PROMPT_VALUE_CHARS = 60
-TEXT_KEYS = ("title", "label", "placeholder", "id", "value")
+# help: the AX help text (tooltip); ancestor: the nearest named ancestor of an
+# element without a name of its own; dialog: the title and text of the dialog,
+# sheet or alert around it. The safety gate reads all three.
+TEXT_KEYS = ("title", "label", "placeholder", "id", "value", "help", "ancestor", "dialog")
+# layer: the open menu, popover, sheet or dialog an element sits in. The
+# client lists those elements first; the prompt marks them, so the model
+# targets what is on top instead of a control behind it with the same name.
+LAYERS = ("menu", "popover", "sheet", "dialog")
 ACTIONABLE = {
-    "AXButton", "AXCheckBox", "AXRadioButton", "AXMenuItem", "AXMenuButton", "AXPopUpButton", "AXLink",
-    "AXDisclosureTriangle", "AXTab", "AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXCell", "AXRow",
-    "AXSlider", "AXIncrementor", "AXColorWell", "AXDockItem",
+    "AXButton",
+    "AXCheckBox",
+    "AXRadioButton",
+    "AXMenuItem",
+    "AXMenuButton",
+    "AXPopUpButton",
+    "AXLink",
+    "AXDisclosureTriangle",
+    "AXTab",
+    "AXTextField",
+    "AXTextArea",
+    "AXSearchField",
+    "AXComboBox",
+    "AXCell",
+    "AXRow",
+    "AXSlider",
+    "AXIncrementor",
+    "AXColorWell",
+    "AXDockItem",
 }
 
 
+def _printable_chars(text: str) -> Iterator[str]:
+    for ch in text:
+        if ch.isprintable():
+            yield ch
+        elif unicodedata.category(ch) != "Cf":
+            yield " "
+
+
 def _clean_text(v: Any) -> str | None:
-    """One line of printable text, capped; None when empty or not a string."""
+    """One line of printable text, capped; None when empty or not a string.
+    Format characters (zero-width space and joiners, soft hyphen, direction
+    marks) are dropped rather than spaced, so "Se\u200bnd" reads as Send for
+    the safety gate instead of "Se nd"."""
     if not isinstance(v, str):
         return None
-    s = " ".join("".join(ch if ch.isprintable() else " " for ch in v).split())
-    return s[:MAX_TEXT] or None
+    # Format characters are never printable. A printable label still needs
+    # its spaces collapsed before applying the length cap.
+    if not v.isprintable():
+        v = "".join(_printable_chars(v))
+    return " ".join(v.split())[:MAX_TEXT] or None
 
 
 def _int(v: Any) -> int | None:
@@ -85,13 +125,15 @@ class ElementTable:
                 line += " = " + quote(value[:PROMPT_VALUE_CHARS])
             if el.get("enabled") is False:
                 line += " (disabled)"
+            if el.get("layer"):
+                line += f" (in open {el['layer']})"
             out.append(f"{line} @{cx},{cy}")
         return out
 
     def state_text(self, limit: int = 40) -> str:
         """Names and values for a decision question ("App state ...")."""
         parts = []
-        for n, el in list(self.elements.items())[:limit]:
+        for el in list(self.elements.values())[:limit]:
             name, value = element_name(el), el.get("value")
             if not (name or value):
                 continue
@@ -136,6 +178,8 @@ def parse_table(data: dict) -> ElementTable:
                 el[k] = v
         if e.get("enabled") is False:
             el["enabled"] = False
+        if e.get("layer") in LAYERS:
+            el["layer"] = e["layer"]
         out[n] = el
         if len(out) >= MAX_ELEMENTS:
             break
@@ -164,7 +208,12 @@ class ElementStore:
         the table it names still holds for a newer frame."""
         if data.get("unchanged") is True:
             t, seq, frame = self.latest, data.get("frame_seq"), data.get("frame")
-            if t is not None and data.get("table") == t.table and _int(seq) is not None and frame == [t.width, t.height]:
+            if (
+                t is not None
+                and data.get("table") == t.table
+                and _int(seq) is not None
+                and frame == [t.width, t.height]
+            ):
                 t.frame_seq = max(t.frame_seq, seq)
                 self.received += 1
                 self._changed.set()
@@ -199,7 +248,8 @@ class ElementStore:
                 break
             self._changed.clear()
             try:
-                await asyncio.wait_for(self._changed.wait(), left)
+                async with asyncio.timeout(left):  # not wait_for: see tests/test_no_wait_for.py
+                    await self._changed.wait()
             except TimeoutError:
                 break
         return self.for_frame(width, height)

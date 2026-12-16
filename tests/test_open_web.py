@@ -14,6 +14,6 @@ def test_open_page_in_an_app_goes_to_the_model():
     assert instant.match("open gmail.com in Chrome") is None
     assert instant.match("open example.org with Safari") is None
     m = instant.match("open gmail.com")
-    assert m is not None and m.kind == "open" and m.text == "gmail.com"
+    assert m is not None and m.kind == "open" and m.text == "https://gmail.com"
     m = instant.match("open Chrome")
     assert m is not None and m.text == "Chrome"

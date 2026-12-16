@@ -105,10 +105,10 @@ import Testing
     }
 
     @Test func resolvesWebPagesAndOnlyWebPages() {
-        #expect(resolve("gmail.com") == .url("https://gmail.com"))
-        #expect(resolve("mail.google.com/mail/u/0") == .url("https://mail.google.com/mail/u/0"))
-        #expect(resolve("https://example.org/x?y=1") == .url("https://example.org/x?y=1"))
-        #expect(resolve("http://localhost:3000") == .url("http://localhost:3000"))
+        #expect(resolve("gmail.com") == .link(url: URL(string: "https://gmail.com")!, browser: nil))
+        #expect(resolve("mail.google.com/mail/u/0") == .link(url: URL(string: "https://mail.google.com/mail/u/0")!, browser: nil))
+        #expect(resolve("https://example.org/x?y=1") == .link(url: URL(string: "https://example.org/x?y=1")!, browser: nil))
+        #expect(resolve("http://localhost:3000") == .link(url: URL(string: "http://localhost:3000")!, browser: nil))
         #expect(resolve("file:///etc/passwd") == nil)
         #expect(resolve("javascript:alert(1)") == nil)
         #expect(resolve("slack://open") == nil)
@@ -116,7 +116,7 @@ import Testing
         #expect(resolve("Notes.app") == .app(path: "/System/Applications/Notes.app"))  // an app, not a site
         #expect(resolve("readme.txt") == nil)  // a file name, not a site
         #expect(resolve("report.pdf") == nil)
-        #expect(resolve("example.io") == .url("https://example.io"))
+        #expect(resolve("example.io") == .link(url: URL(string: "https://example.io")!, browser: nil))
         #expect(exact("zoom.us") == .app(path: "/Applications/zoom.us.app"))  // an installed app, not the site
     }
 }

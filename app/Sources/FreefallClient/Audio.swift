@@ -1,3 +1,4 @@
+import AudioToolbox
 import AVFoundation
 import Combine
 import Foundation
@@ -9,6 +10,13 @@ public final class PCMConverter {
 
     public init?(from input: AVAudioFormat) {
         guard let c = AVAudioConverter(from: input, to: Self.outputFormat) else { return nil }
+        // A discrete microphone layout has no speaker positions for a mono
+        // downmix. Core Audio may return full buffers of zeros in that case.
+        // Take the first input channel, leaving standard layouts unchanged.
+        if input.channelCount > 1,
+           input.channelLayout?.layoutTag == (kAudioChannelLayoutTag_DiscreteInOrder | input.channelCount) {
+            c.channelMap = [0]
+        }
         converter = c
     }
 
@@ -146,6 +154,8 @@ public final class MicStreamer {
     public var onChunk: ((Data) -> Void)?
     public var onLevel: ((Double) -> Void)?
     public private(set) var running = false
+    /// Core Audio device to open; nil = the system default input.
+    public var deviceID: UInt32?
 
     public init() {}
 
@@ -168,8 +178,13 @@ public final class MicStreamer {
     private func open(voiceProcessing: Bool) throws {
         engine = AVAudioEngine()
         let input = engine.inputNode
+        if voiceProcessing { try input.setVoiceProcessingEnabled(true) }
+        if var id = deviceID, let unit = input.audioUnit {
+            // A device that vanished since Settings listed it: keep the default.
+            _ = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+                                     &id, UInt32(MemoryLayout<UInt32>.size))
+        }
         if voiceProcessing {
-            try input.setVoiceProcessingEnabled(true)
             // Keep other audio on the Mac as loud as macOS allows.
             input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)
             let node = AVAudioPlayerNode()

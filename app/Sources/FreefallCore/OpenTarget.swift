@@ -1,6 +1,6 @@
 import Foundation
 
-/// What `open "name"` means on this Mac: a plain folder, an app or a web page.
+/// What `open "name"` means: an app, a plain folder, a web link or a mail draft.
 ///
 /// Pure: the file system is injected, so tests need no real apps. Paths
 /// resolve only to existing plain folders (never a file, a package or a
@@ -11,8 +11,37 @@ import Foundation
 public enum OpenTarget: Equatable, Sendable {
     case folder(path: String)
     case app(path: String)
-    /// An http(s) page; `browser` is the app to show it in (nil = default browser).
-    case url(String, browser: String? = nil)
+    /// `browser` is the app to show it in (nil = the default handler).
+    case link(url: URL, browser: URL?)
+
+    public enum LinkError: String, Error {
+        case scheme = "open_scheme_refused"
+        case invalid = "open_invalid_url"
+    }
+
+    /// A refused scheme never falls through to an application lookup.
+    public static func linkURL(_ name: String) throws -> URL? {
+        let text = name.trimmingCharacters(in: .whitespaces)
+        guard text.range(of: #"^[a-zA-Z][a-zA-Z0-9+.-]*:"#, options: .regularExpression) != nil else { return nil }
+        let scheme = text.prefix { $0 != ":" }.lowercased()
+        guard ["http", "https", "mailto"].contains(scheme) else { throw LinkError.scheme }
+        guard text.count <= 200, !text.contains("\\"),
+              let decoded = text.removingPercentEncoding,
+              decoded.rangeOfCharacter(from: .controlCharacters) == nil,
+              let url = URL(string: text, encodingInvalidCharacters: false),
+              let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.user == nil, parts.password == nil else { throw LinkError.invalid }
+        if scheme == "mailto" {
+            guard parts.host == nil, parts.fragment == nil,
+                  parts.percentEncodedPath.range(of: #"^[^@/:,;?&%]+@[\w.-]+$"#, options: .regularExpression) != nil,
+                  (parts.queryItems ?? []).allSatisfy({ ["subject", "body"].contains($0.name.lowercased()) && $0.value != nil })
+            else { throw LinkError.invalid }
+        } else {
+            guard let host = parts.percentEncodedHost, !host.isEmpty, !host.contains("%"),
+                  parts.port.map({ (1...65535).contains($0) }) ?? true else { throw LinkError.invalid }
+        }
+        return url
+    }
 
     /// "gmail.com", "mail.google.com/mail" or "https://example.org/x" as an
     /// https or http URL; nil for anything else. Other schemes (file:,
@@ -23,7 +52,7 @@ public enum OpenTarget: Equatable, Sendable {
         "dmg", "pkg", "log", "py", "js", "ts", "swift", "rs", "go", "sh", "html", "htm",
     ]
 
-    public static func webURL(_ text: String) -> String? {
+    public static func webURL(_ text: String) -> URL? {
         let n = text.trimmingCharacters(in: .whitespaces)
         guard !n.isEmpty, !n.contains(where: { $0.isWhitespace }) else { return nil }
         let low = n.lowercased()
@@ -47,7 +76,7 @@ public enum OpenTarget: Equatable, Sendable {
                   let tld = labels.last, (2...24).contains(tld.count), tld.allSatisfy({ $0.isLetter }),
                   host.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "." }) else { return nil }
         }
-        return c.string
+        return try? linkURL(full)
     }
 
     /// Spoken folder names -> path under the home folder ("" = home itself),
@@ -81,7 +110,7 @@ public enum OpenTarget: Equatable, Sendable {
             if isFolder(path) { return .folder(path: path) }
         }
         // A slash or a scheme is never part of an app name: a web page or nothing.
-        if n.contains("/") || n.contains(":") { return webURL(n).map { .url($0) } }
+        if n.contains("/") || n.contains(":") { return webURL(n).map { .link(url: $0, browser: nil) } }
         let want = low.hasSuffix(".app") ? low : low + ".app"
         for dir in appDirectories(home: home) {
             if let hit = list(dir).first(where: { $0.lowercased() == want }) { return .app(path: dir + "/" + hit) }
@@ -96,7 +125,7 @@ public enum OpenTarget: Equatable, Sendable {
             }
         }
         // "gmail.com": an app name ("draw.io", "zoom.us") wins above, then the web.
-        return webURL(n).map { .url($0) }
+        return webURL(n).map { .link(url: $0, browser: nil) }
     }
 
     /// A best guess for a name no app has exactly, so callers try it last

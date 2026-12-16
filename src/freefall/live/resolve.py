@@ -9,6 +9,7 @@ Order, cheapest first:
 The live model never sends raw coordinates it is unsure of: it names the
 target and this module finds it.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -24,7 +25,16 @@ from ..providers.base import Message
 from ..types import Frame
 
 TEXT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"}
-BUTTON_ROLES = {"AXButton", "AXMenuButton", "AXPopUpButton", "AXLink", "AXCheckBox", "AXRadioButton", "AXTab", "AXMenuItem"}
+BUTTON_ROLES = {
+    "AXButton",
+    "AXMenuButton",
+    "AXPopUpButton",
+    "AXLink",
+    "AXCheckBox",
+    "AXRadioButton",
+    "AXTab",
+    "AXMenuItem",
+}
 ROW_ROLES = {"AXRow", "AXCell"}
 TAB_ROLES = {"AXTab", "AXRadioButton"}
 # Keys are normalized like `words` does: lower case, no accents, no plural s.
@@ -170,7 +180,9 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.6) -> tup
     if best < threshold:
         return None
     if ordinal is None:
-        s, c = max(scored, key=lambda sc: (sc[0], -sc[1].get("y", 0)))
+        # Equal matches: what sits in an open menu, popover, sheet or dialog
+        # wins (it is on top; the one behind may be covered), then the higher.
+        s, c = max(scored, key=lambda sc: (sc[0], bool(sc[1].get("layer")), -sc[1].get("y", 0)))
         return c, s
     # Ordinals: among good matches, keep the most common role (rows of
     # results rather than the heading that also says "results"), then count
@@ -180,7 +192,9 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.6) -> tup
     for _, c in group:
         counts[c.get("role", "")] = counts.get(c.get("role", ""), 0) + 1
     role = max(counts, key=lambda r: (counts[r], r in INTERACTIVE and r != "AXStaticText"))
-    group = sorted((c for _, c in group if c.get("role", "") == role), key=lambda c: (round(c.get("y", 0) / 8), c.get("x", 0)))
+    group = sorted(
+        (c for _, c in group if c.get("role", "") == role), key=lambda c: (round(c.get("y", 0) / 8), c.get("x", 0))
+    )
     if not group:
         return None
     i = len(group) - 1 if ordinal == -1 else ordinal - 1
@@ -212,16 +226,22 @@ class ProviderGrounder:
         from ..commands import GRID, NORM1000, coordinate_space, grid_to_frame
 
         grid = coordinate_space(self.provider) == NORM1000  # e.g. Gemini models point on a 0-1000 grid
-        units = (f"on a 0-{GRID} grid (0 0 top-left, {GRID} {GRID} bottom-right)" if grid
-                 else f"in screenshot pixels (the screenshot is {frame.width}x{frame.height})")
+        units = (
+            f"on a 0-{GRID} grid (0 0 top-left, {GRID} {GRID} bottom-right)"
+            if grid
+            else f"in screenshot pixels (the screenshot is {frame.width}x{frame.height})"
+        )
         prompt = (
             f"Click the center of: {target}.\n"
-            f"Reply with exactly one line `click X Y` {units}, or `say \"not found\"` if it is not visible."
+            f'Reply with exactly one line `click X Y` {units}, or `say "not found"` if it is not visible.'
         )
-        msgs = [Message("system", "You are a GUI grounding model. Output one command line only."), Message("user", prompt)]
+        msgs = [
+            Message("system", "You are a GUI grounding model. Output one command line only."),
+            Message("user", prompt),
+        ]
         text = ""
         self.calls += 1
-        async for chunk in self.provider.stream(msgs, images=[frame], max_tokens=60):
+        async for chunk in self.provider.stream(msgs, images=[frame], max_tokens=200):
             text += chunk
         t = getattr(self.provider, "timing", None)
         self.input_tokens += getattr(t, "input_tokens", 0) or 0
@@ -266,8 +286,13 @@ class Resolver:
 
     def _found(self, c: dict, via: str, t0: float, score: float) -> Found:
         return Found(
-            int(c["x"] + c["w"] / 2), int(c["y"] + c["h"] / 2), describe(c), via,
-            (time.perf_counter() - t0) * 1000, score, c.get("role", ""),
+            int(c["x"] + c["w"] / 2),
+            int(c["y"] + c["h"] / 2),
+            describe(c),
+            via,
+            (time.perf_counter() - t0) * 1000,
+            score,
+            c.get("role", ""),
         )
 
     async def _choose(self, target: str, cands: list[dict]) -> dict | None:
@@ -278,7 +303,10 @@ class Resolver:
             return None
         # Reading order, numbered, so "second" and "below X" are answerable.
         usable.sort(key=lambda c: (round(c.get("y", 0) / 8), c.get("x", 0)))
-        options = [f"{i + 1}. {describe(c)}" + (f" = {c['value'][:40]!r}" if c.get("value") else "") for i, c in enumerate(usable)]
+        options = [
+            f"{i + 1}. {describe(c)}" + (f" = {c['value'][:40]!r}" if c.get("value") else "")
+            for i, c in enumerate(usable)
+        ]
         options.append("none of these")
         q = Question(
             name="target",
@@ -287,7 +315,8 @@ class Resolver:
             options=options,
         )
         try:
-            answers = await asyncio.wait_for(self.chooser.decide([q]), 6)
+            async with asyncio.timeout(6):
+                answers = await self.chooser.decide([q])
         except Exception:
             return None
         a = answers[0] if answers else None
@@ -345,14 +374,17 @@ class Resolver:
         frame = self.frame()
         if self.grounder is not None and frame is not None:
             try:
-                pt = await asyncio.wait_for(self.grounder.locate(target, frame), 15)
+                async with asyncio.timeout(15):
+                    pt = await self.grounder.locate(target, frame)
             except Exception as exc:
                 self.last["grounder_error"] = f"{type(exc).__name__}: {exc}"[:200]
                 pt = None
             if pt:
                 self.last.update(via="picture", x=pt[0], y=pt[1])
                 self.stats["grounder"] += 1
-                return Found(pt[0], pt[1], target, f"grounder:{self.grounder.name}", (time.perf_counter() - t0) * 1000, 0.7)
+                return Found(
+                    pt[0], pt[1], target, f"grounder:{self.grounder.name}", (time.perf_counter() - t0) * 1000, 0.7
+                )
         self.stats["miss"] += 1
         self.last.update(via="not found", target=target)
         return None
